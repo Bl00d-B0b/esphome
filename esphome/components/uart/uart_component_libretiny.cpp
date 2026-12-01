@@ -125,6 +125,9 @@ void LibreTinyUARTComponent::setup() {
   if (this->hardware_idx_ >= 0)
     libretiny::ensure_serial_handle(this->hardware_idx_);
   this->serial_->begin(this->baud_rate_, get_config());
+  // begin() returns nothing: pins it rejects leave a hardware port without its buffer
+  if (this->hardware_idx_ >= 0 && !static_cast<bool>(*this->serial_))
+    this->mark_failed(LOG_STR("Hardware UART could not be opened"));
 }
 
 #ifdef USE_UART_TX_BREAK
@@ -137,23 +140,35 @@ bool LibreTinyUARTComponent::set_tx_break(bool enable) {
   // a hardware port does not invert its TX signal, the pin level would be the idle level
   if (this->tx_pin_->is_inverted())
     return false;
+#ifdef USE_LOGGER
+  // a logger that writes to this port would use it while it is closed
+  if (logger::global_logger->get_baud_rate() != 0 && this->serial_ == logger::global_logger->get_hw_serial())
+    return false;
+#endif
   if (enable == this->tx_break_)
     return true;
-  this->tx_break_ = enable;
   if (enable) {
+    this->tx_break_ = true;
     // the Arduino API has no break: the port is closed and the pin driven as a GPIO
     this->serial_->end();
     this->tx_pin_->setup();
     this->tx_pin_->digital_write(false);
     return true;
   }
+#ifndef USE_BK72XX
+  // BK72xx: giving the pin back pulls it down, so it stays low until the port drives it: one edge
   this->tx_pin_->digital_write(true);
+#endif
   // The GPIO driver gives the pin back: RTL8720C begin() cannot take a pin it still holds,
   // and LibreTiny would skip the setup of the next break for a pin on record as an output
   pinModeRemove(this->tx_pin_->get_pin(), PIN_GPIO);
   // end() on LN882x clears the SDK handle of the port
   libretiny::ensure_serial_handle(this->hardware_idx_);
   this->serial_->begin(this->baud_rate_, this->get_config());
+  // the break stays on record until the port is open: a retry opens it again
+  if (!static_cast<bool>(*this->serial_))
+    return false;
+  this->tx_break_ = false;
   return true;
 }
 #endif

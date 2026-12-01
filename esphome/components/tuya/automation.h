@@ -8,14 +8,13 @@
 
 #include "esphome/core/automation.h"
 #include "esphome/core/helpers.h"
-#include "tuya.h"
+#include "tuya_uart.h"
 
 namespace esphome::tuya {
 
 template<typename... Ts> class TuyaSendWeatherAction final : public Action<Ts...> {
  public:
-  /// `count` is the number of add_int() and add_string() calls that follow.
-  TuyaSendWeatherAction(Tuya *parent, size_t count) : parent_(parent) {
+  TuyaSendWeatherAction(TuyaUART *parent, size_t count) : parent_(parent) {
     this->entries_.init(count);
     this->values_.reserve(count);
   }
@@ -25,14 +24,21 @@ template<typename... Ts> class TuyaSendWeatherAction final : public Action<Ts...
   void add_string(const char *key, TemplatableValue<std::string, Ts...> value) {
     this->entries_.push_back(Entry{key, true, {}, std::move(value)});
   }
+  void add_string(const char *key, const char *constant) {
+    this->entries_.push_back(Entry{key, true, {}, {}, constant});
+  }
   void play(const Ts &...x) override {
-    // values_ keeps its storage from one run to the next
-    this->values_.clear();
+    this->values_.resize(this->entries_.size());
+    size_t i = 0;
     for (auto &e : this->entries_) {
-      if (e.is_string) {
-        this->values_.push_back(TuyaWeatherValue{e.key, true, 0, e.string_value.value(x...)});
-      } else {
-        this->values_.push_back(TuyaWeatherValue{e.key, false, e.int_value.value(x...), {}});
+      TuyaWeatherValue &value = this->values_[i++];
+      value.key.assign(e.key);
+      value.is_string = e.is_string;
+      value.value_int = e.is_string ? 0 : e.int_value.value(x...);
+      if (e.constant != nullptr) {
+        value.value_string.assign(e.constant);
+      } else if (e.is_string) {
+        value.value_string = e.string_value.value(x...);
       }
     }
     this->parent_->send_weather(this->values_);
@@ -44,8 +50,9 @@ template<typename... Ts> class TuyaSendWeatherAction final : public Action<Ts...
     bool is_string;
     TemplatableValue<int32_t, Ts...> int_value;
     TemplatableValue<std::string, Ts...> string_value;
+    const char *constant{nullptr};  // codegen literal of a string that is no lambda
   };
-  Tuya *parent_;
+  TuyaUART *parent_;
   FixedVector<Entry> entries_;
   std::vector<TuyaWeatherValue> values_;
 };
