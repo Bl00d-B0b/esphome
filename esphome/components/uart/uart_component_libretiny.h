@@ -35,6 +35,14 @@ class LibreTinyUARTComponent final : public UARTComponent, public Component {
 
  protected:
   void check_logger_conflict() override;
+  /// The port has no buffer: it failed to open, or a break holds it closed (also after a failed reopen)
+  bool port_closed_() const {
+#ifdef USE_UART_TX_BREAK
+    if (this->tx_break_)
+      return true;
+#endif
+    return this->is_failed();
+  }
 
   HardwareSerial *serial_{nullptr};
   int8_t hardware_idx_{-1};
