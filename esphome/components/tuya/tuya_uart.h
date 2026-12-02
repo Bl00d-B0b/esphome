@@ -179,6 +179,7 @@ class TuyaUART final : public Tuya, public uart::UARTDevice {
   void set_heartbeat_interval_(uint32_t interval);
   void send_heartbeat_();
   void retry_init_();
+  void start_init_retry_();
   void log_init_failure_();
   void start_datapoint_step_();
   void finish_init_();
@@ -195,9 +196,8 @@ class TuyaUART final : public Tuya, public uart::UARTDevice {
   uint8_t heartbeat_misses_{0};        // unanswered heartbeats, less one per two answered in a row at the first send
   uint8_t heartbeat_answers_{0};       // heartbeats in a row answered at the first send, 0 or 1
   bool unarmed_misses_logged_{false};  // count reached before the working mode reply, logged once
-#else
-  bool heartbeat_missed_{false};  // unanswered heartbeat logged, until the next reply
 #endif
+  bool heartbeat_missed_{false};  // unanswered heartbeat logged, until the next reply
 #ifdef USE_TUYA_MCU_WATCHDOG_RESET
   // clang-tidy compiles the host tests without USE_HOST, so the friend is unconditional
   friend class testing::TuyaResetTest;
