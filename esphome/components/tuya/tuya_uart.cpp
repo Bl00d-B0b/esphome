@@ -87,7 +87,7 @@ void TuyaUART::setup() {
   } else {
     // without a heartbeat the initialization starts at the product query
     this->init_state_ = TuyaInitState::INIT_PRODUCT;
-    this->set_interval(HEARTBEAT_INTERVAL_ID, INIT_HEARTBEAT_INTERVAL, [this] { this->retry_init_(); });
+    this->start_init_retry_();
     this->send_empty_command_(TuyaCommandType::PRODUCT_QUERY);
   }
 #ifdef USE_TIME
@@ -163,11 +163,18 @@ void TuyaUART::retry_init_() {
       this->wifi_status_ = -1;
       break;
     case TuyaInitState::INIT_DATAPOINT:
-      this->send_empty_command_(TuyaCommandType::DATAPOINT_QUERY);
+      // as with a heartbeat: after the third miss the first report ends the initialization
+      if (this->datapoint_query_misses_ < MAX_DATAPOINT_QUERY_MISSES)
+        this->send_empty_command_(TuyaCommandType::DATAPOINT_QUERY);
       break;
     default:
       break;
   }
+}
+
+// Without a heartbeat no reply restarts a failed step: it is sent again every 3 s until answered
+void TuyaUART::start_init_retry_() {
+  this->set_interval(HEARTBEAT_INTERVAL_ID, INIT_HEARTBEAT_INTERVAL, [this] { this->retry_init_(); });
 }
 
 void TuyaUART::log_init_failure_() {
@@ -369,9 +376,7 @@ void TuyaUART::handle_command_(uint8_t command, uint8_t version, const uint8_t *
     case TuyaCommandType::HEARTBEAT:
       ESP_LOGV(TAG, "MCU Heartbeat (0x%02X)", buffer[0]);
       this->protocol_version_ = version;
-#ifndef USE_TUYA_MCU_WATCHDOG
       this->heartbeat_missed_ = false;
-#endif
       if (buffer[0] == 0) {
         ESP_LOGI(TAG, "MCU restarted");
         this->init_state_ = TuyaInitState::INIT_HEARTBEAT;
@@ -384,6 +389,9 @@ void TuyaUART::handle_command_(uint8_t command, uint8_t version, const uint8_t *
           this->working_mode_received_ = false;
           this->set_heartbeat_interval_(INIT_HEARTBEAT_INTERVAL);
         }
+        // the end of the first initialization stopped it
+        if (!this->heartbeat_)
+          this->start_init_retry_();
       }
       // a failed initialization starts again with the next heartbeat reply, a failed datapoint query alone
       if (this->init_failed_) {
@@ -839,9 +847,13 @@ void TuyaUART::process_command_queue_() {
   // A reply still coming in, or held behind a corrupt length, is waited for
   if (this->expected_response_.has_value() && delay > RESPONSE_TIMEOUT && !this->reader_.receiving()) {
     this->expected_response_.reset();
-    // A datapoint command is sent once: on some devices every write is a key press
-    if (!this->resent_ && this->command_queue_.front().cmd != TuyaCommandType::DATAPOINT_DELIVER) {
-      // stays at the front of the queue and is sent once more
+    if (this->command_queue_.empty()) {
+      // a reply wait always has its command at the front of the queue
+      ESP_LOGW(TAG, "Reply wait ended without a queued command");
+      this->resent_ = false;
+    } else if (!this->resent_ && this->command_queue_.front().cmd != TuyaCommandType::DATAPOINT_DELIVER) {
+      // stays at the front of the queue and is sent once more; a datapoint command is sent once, as on some
+      // devices every write is a key press
       this->resent_ = true;
     } else {
       this->resent_ = false;
@@ -855,34 +867,33 @@ void TuyaUART::process_command_queue_() {
       }
 #endif
       this->command_queue_.erase(command_queue_.begin());
-      if (this->init_state_ != TuyaInitState::INIT_DONE) {
-        if (dropped == init_step_query(this->init_state_)) {
-          // without a heartbeat the step is tried again by retry_init_. An MCU without the datapoint query is
-          // asked three times, then the first report ends the initialization
-          this->init_failed_ = this->heartbeat_ && (dropped != TuyaCommandType::DATAPOINT_QUERY ||
-                                                    ++this->datapoint_query_misses_ < MAX_DATAPOINT_QUERY_MISSES);
-          this->log_init_failure_();
-        } else {
-          ESP_LOGD(TAG, "Command 0x%02X got no reply at init_state %u", static_cast<uint8_t>(dropped),
-                   static_cast<uint8_t>(this->init_state_));
-        }
+      if (this->init_state_ != TuyaInitState::INIT_DONE && dropped == init_step_query(this->init_state_)) {
+        // without a heartbeat the step is tried again by retry_init_. An MCU without the datapoint query is
+        // asked three times, then the first report ends the initialization
+        const bool query_given_up = dropped == TuyaCommandType::DATAPOINT_QUERY &&
+                                    ++this->datapoint_query_misses_ >= MAX_DATAPOINT_QUERY_MISSES;
+        this->init_failed_ = this->heartbeat_ && !query_given_up;
+        this->log_init_failure_();
       } else if (dropped == TuyaCommandType::DATAPOINT_DELIVER) {
         ESP_LOGW(TAG, "Datapoint command got no report from the MCU, dropped");
       } else if (dropped == TuyaCommandType::HEARTBEAT) {
-#ifndef USE_TUYA_MCU_WATCHDOG
-        // once until the next reply; with the watchdog the misses are counted below
+        // logged and counted below
+      } else if (this->init_state_ != TuyaInitState::INIT_DONE) {
+        ESP_LOGD(TAG, "Command 0x%02X got no reply at init_state %u", static_cast<uint8_t>(dropped),
+                 static_cast<uint8_t>(this->init_state_));
+      } else {
+        ESP_LOGD(TAG, "Command 0x%02X got no reply, dropped", static_cast<uint8_t>(dropped));
+      }
+      // in every init state, also where it fails the heartbeat or WiFi step, once until the next reply
+      if (dropped == TuyaCommandType::HEARTBEAT) {
         if (!this->heartbeat_missed_) {
           this->heartbeat_missed_ = true;
           ESP_LOGW(TAG, "MCU does not answer heartbeats");
         }
-#endif
-      } else {
-        ESP_LOGD(TAG, "Command 0x%02X got no reply, dropped", static_cast<uint8_t>(dropped));
-      }
 #ifdef USE_TUYA_MCU_WATCHDOG
-      if (dropped == TuyaCommandType::HEARTBEAT)
         this->note_missed_heartbeat_();
 #endif
+      }
     }
   }
 
