@@ -178,10 +178,29 @@ void TuyaUART::log_init_failure_() {
   ESP_LOGE(TAG, "Initialization failed at init_state %u", static_cast<uint8_t>(this->init_state_));
 }
 
+// The last step of the initialization. Without the query the values stay unknown until the MCU reports them
+void TuyaUART::start_datapoint_step_() {
+  if (!this->datapoint_query_) {
+    this->finish_init_();
+    return;
+  }
+  this->init_state_ = TuyaInitState::INIT_DATAPOINT;
+  this->send_empty_command_(TuyaCommandType::DATAPOINT_QUERY);
+}
+
+void TuyaUART::finish_init_() {
+  this->init_state_ = TuyaInitState::INIT_DONE;
+  this->init_failed_ = false;
+  this->init_failure_logged_ = false;
+  if (!this->heartbeat_)
+    this->cancel_interval(HEARTBEAT_INTERVAL_ID);
+  this->set_timeout(DATAPOINT_DUMP_TIMEOUT_ID, 1000, [this] { this->dump_mcu_config_(); });
+  this->mark_initialized_();
+}
+
 void TuyaUART::start_network_status_() {
   if (this->status_pin_ != nullptr) {
-    this->init_state_ = TuyaInitState::INIT_DATAPOINT;
-    this->send_empty_command_(TuyaCommandType::DATAPOINT_QUERY);
+    this->start_datapoint_step_();
     this->set_interval(WIFI_STATUS_INTERVAL_ID, 1000, [this] { this->set_status_pin_(); });
   } else {
     this->init_state_ = TuyaInitState::INIT_WIFI;
@@ -201,6 +220,9 @@ void TuyaUART::dump_mcu_config_() {
   ESP_LOGCONFIG(TAG, "Tuya:");
   if (!this->heartbeat_ || this->datapoint_ack_) {
     ESP_LOGCONFIG(TAG, "  Heartbeat: %s, Datapoint Ack: %s", YESNO(this->heartbeat_), YESNO(this->datapoint_ack_));
+  }
+  if (!this->datapoint_query_) {
+    ESP_LOGCONFIG(TAG, "  Datapoint Query: NO");
   }
 #ifdef USE_TUYA_MCU_WATCHDOG
   if (this->watchdog_missed_heartbeats_ != 0) {
@@ -423,8 +445,7 @@ void TuyaUART::handle_command_(uint8_t command, uint8_t version, const uint8_t *
       if (this->init_state_ == TuyaInitState::INIT_CONF) {
         // If mcu returned status gpio, then we can omit sending wifi state
         if (this->status_pin_reported_ != -1) {
-          this->init_state_ = TuyaInitState::INIT_DATAPOINT;
-          this->send_empty_command_(TuyaCommandType::DATAPOINT_QUERY);
+          this->start_datapoint_step_();
           if (this->status_pin_ != nullptr) {
             if (this->status_pin_->get_pin() != this->status_pin_reported_) {
               ESP_LOGW(TAG, "Supplied status_pin does not equal the reported pin %i. Using supplied pin anyway.",
@@ -447,10 +468,8 @@ void TuyaUART::handle_command_(uint8_t command, uint8_t version, const uint8_t *
       break;
     }
     case TuyaCommandType::WIFI_STATE:
-      if (this->init_state_ == TuyaInitState::INIT_WIFI) {
-        this->init_state_ = TuyaInitState::INIT_DATAPOINT;
-        this->send_empty_command_(TuyaCommandType::DATAPOINT_QUERY);
-      }
+      if (this->init_state_ == TuyaInitState::INIT_WIFI)
+        this->start_datapoint_step_();
       break;
     case TuyaCommandType::WIFI_SELECT:
     case TuyaCommandType::WIFI_RESET: {
@@ -488,13 +507,7 @@ void TuyaUART::handle_command_(uint8_t command, uint8_t version, const uint8_t *
     case TuyaCommandType::DATAPOINT_REPORT_ASYNC:
     case TuyaCommandType::DATAPOINT_REPORT_SYNC:
       if (this->init_state_ == TuyaInitState::INIT_DATAPOINT) {
-        this->init_state_ = TuyaInitState::INIT_DONE;
-        this->init_failed_ = false;
-        this->init_failure_logged_ = false;
-        if (!this->heartbeat_)
-          this->cancel_interval(HEARTBEAT_INTERVAL_ID);
-        this->set_timeout(DATAPOINT_DUMP_TIMEOUT_ID, 1000, [this] { this->dump_mcu_config_(); });
-        this->mark_initialized_();
+        this->finish_init_();
 #ifdef USE_TUYA_WEATHER
         answer_weather = this->weather_enabled_ && !this->weather_answer_queued_();
 #endif
@@ -826,7 +839,8 @@ void TuyaUART::process_command_queue_() {
   // A reply still coming in, or held behind a corrupt length, is waited for
   if (this->expected_response_.has_value() && delay > RESPONSE_TIMEOUT && !this->reader_.receiving()) {
     this->expected_response_.reset();
-    if (!this->resent_) {
+    // A datapoint command is sent once: on some devices every write is a key press
+    if (!this->resent_ && this->command_queue_.front().cmd != TuyaCommandType::DATAPOINT_DELIVER) {
       // stays at the front of the queue and is sent once more
       this->resent_ = true;
     } else {
@@ -1000,7 +1014,8 @@ void TuyaUART::end_tx_break_() {
   // nor does the MCU wait for the acknowledgement of a report from before it
   this->pending_acks_.clear();
   this->ack_drop_logged_ = false;
-  this->send_empty_command_(TuyaCommandType::DATAPOINT_QUERY);
+  if (this->datapoint_query_)
+    this->send_empty_command_(TuyaCommandType::DATAPOINT_QUERY);
 }
 #endif  // USE_TUYA_MCU_WATCHDOG_RESET
 #endif  // USE_TUYA_MCU_WATCHDOG
