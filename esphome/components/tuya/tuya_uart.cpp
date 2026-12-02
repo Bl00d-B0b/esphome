@@ -1042,23 +1042,6 @@ void TuyaUART::send_empty_command_(TuyaCommandType command) {
 
 void TuyaUART::send_datapoint_command(uint8_t datapoint_id, TuyaDatapointType datapoint_type, const uint8_t *data,
                                       size_t len) {
-  // A write that still waits is replaced by a newer one of its datapoint: a slow MCU gets the last value, and the
-  // writes that wait stay at one per datapoint. Raw and string values can be commands, each of them is sent
-  if (datapoint_type != TuyaDatapointType::RAW && datapoint_type != TuyaDatapointType::STRING) {
-    for (size_t i = this->head_on_wire_() ? 1 : 0; i < this->command_queue_.size(); i++) {
-      const TuyaCommand &waiting = this->command_queue_[i];
-      if (waiting.cmd == TuyaCommandType::DATAPOINT_DELIVER && !waiting.payload.empty() &&
-          waiting.payload[0] == datapoint_id) {
-        this->command_queue_.erase(this->command_queue_.begin() + i);
-        break;
-      }
-    }
-  }
-  if (this->command_queue_.size() >= MAX_QUEUED_COMMANDS) {
-    ESP_LOGW(TAG, "Datapoint %u command dropped: %u commands wait for the MCU", datapoint_id,
-             static_cast<unsigned>(this->command_queue_.size()));
-    return;
-  }
   std::vector<uint8_t> buffer;
   buffer.reserve(4 + len);
   buffer.push_back(datapoint_id);
@@ -1067,6 +1050,24 @@ void TuyaUART::send_datapoint_command(uint8_t datapoint_id, TuyaDatapointType da
   buffer.push_back(len >> 0);
   buffer.insert(buffer.end(), data, data + len);
 
+  // A write that still waits takes the newer value of its datapoint in place: a slow MCU gets the last value, the
+  // writes that wait stay at one per datapoint, and a full queue does not drop it. Raw and string values can be
+  // commands, each of them is sent
+  if (datapoint_type != TuyaDatapointType::RAW && datapoint_type != TuyaDatapointType::STRING) {
+    for (size_t i = this->head_on_wire_() ? 1 : 0; i < this->command_queue_.size(); i++) {
+      TuyaCommand &waiting = this->command_queue_[i];
+      if (waiting.cmd == TuyaCommandType::DATAPOINT_DELIVER && !waiting.payload.empty() &&
+          waiting.payload[0] == datapoint_id) {
+        waiting.payload = std::move(buffer);
+        return;
+      }
+    }
+  }
+  if (this->command_queue_.size() >= MAX_QUEUED_COMMANDS) {
+    ESP_LOGW(TAG, "Datapoint %u command dropped: %u commands wait for the MCU", datapoint_id,
+             static_cast<unsigned>(this->command_queue_.size()));
+    return;
+  }
   this->send_command_(TuyaCommand{.cmd = TuyaCommandType::DATAPOINT_DELIVER, .payload = std::move(buffer)});
 }
 
