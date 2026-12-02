@@ -125,7 +125,8 @@ void LibreTinyUARTComponent::setup() {
   if (this->hardware_idx_ >= 0)
     libretiny::ensure_serial_handle(this->hardware_idx_);
   this->serial_->begin(this->baud_rate_, get_config());
-  // begin() returns nothing: pins it rejects leave a hardware port without its buffer
+  // begin() returns nothing: pins it rejects leave a hardware port without its buffer, which operator bool
+  // reports (LibreTiny cores/common/arduino/libraries/api/Serial/Serial.h)
   if (this->hardware_idx_ >= 0 && !static_cast<bool>(*this->serial_))
     this->mark_failed(LOG_STR("Hardware UART could not be opened"));
 }
@@ -145,16 +146,18 @@ bool LibreTinyUARTComponent::set_tx_break(bool enable) {
   if (logger::global_logger->get_baud_rate() != 0 && this->serial_ == logger::global_logger->get_hw_serial())
     return false;
 #endif
-  if (enable == this->tx_break_)
-    return true;
   if (enable) {
+    // the Arduino API has no break: the port is closed and the pin driven as a GPIO,
+    // also after a failed reopen, whose begin() may have taken the pin
+    if (!this->tx_break_)
+      this->serial_->end();
     this->tx_break_ = true;
-    // the Arduino API has no break: the port is closed and the pin driven as a GPIO
-    this->serial_->end();
     this->tx_pin_->setup();
     this->tx_pin_->digital_write(false);
     return true;
   }
+  if (!this->tx_break_)
+    return true;
 #ifndef USE_BK72XX
   // BK72xx: giving the pin back pulls it down, so it stays low until the port drives it: one edge
   this->tx_pin_->digital_write(true);
