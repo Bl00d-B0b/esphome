@@ -196,7 +196,10 @@ void LibreTinyUARTComponent::dump_config() {
   this->check_logger_conflict();
 }
 
+// A port that failed to open has no buffer, nothing goes to it
 void LibreTinyUARTComponent::write_array(const uint8_t *data, size_t len) {
+  if (this->is_failed())
+    return;
   this->serial_->write(data, len);
 #ifdef USE_UART_DEBUGGER
   for (size_t i = 0; i < len; i++) {
@@ -206,14 +209,14 @@ void LibreTinyUARTComponent::write_array(const uint8_t *data, size_t len) {
 }
 
 bool LibreTinyUARTComponent::peek_byte(uint8_t *data) {
-  if (!this->check_read_timeout_())
+  if (this->is_failed() || !this->check_read_timeout_())
     return false;
   *data = this->serial_->peek();
   return true;
 }
 
 bool LibreTinyUARTComponent::read_array(uint8_t *data, size_t len) {
-  if (!this->check_read_timeout_(len))
+  if (this->is_failed() || !this->check_read_timeout_(len))
     return false;
   this->serial_->readBytes(data, len);
 #ifdef USE_UART_DEBUGGER
@@ -224,8 +227,10 @@ bool LibreTinyUARTComponent::read_array(uint8_t *data, size_t len) {
   return true;
 }
 
-size_t LibreTinyUARTComponent::available() { return this->serial_->available(); }
+size_t LibreTinyUARTComponent::available() { return this->is_failed() ? 0 : this->serial_->available(); }
 UARTFlushResult LibreTinyUARTComponent::flush() {
+  if (this->is_failed())
+    return UARTFlushResult::UART_FLUSH_RESULT_FAILED;
   ESP_LOGVV(TAG, "    Flushing");
   this->serial_->flush();
   return UARTFlushResult::UART_FLUSH_RESULT_ASSUMED_SUCCESS;
