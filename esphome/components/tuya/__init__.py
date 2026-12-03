@@ -367,7 +367,7 @@ async def setup_tuya(var: MockObj, config: ConfigType) -> None:
         callback = await automation.build_trigger_callback(
             [(type_, "x")], conf, params=[(TuyaDatapoint, "x")], forward=forward
         )
-        cg.add(var.register_listener(conf[CONF_SENSOR_DATAPOINT], callback))
+        cg.add(var.register_update_trigger(conf[CONF_SENSOR_DATAPOINT], callback))
 
 
 async def to_code(config: ConfigType | AutoLoad) -> None:
