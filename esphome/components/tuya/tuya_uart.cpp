@@ -340,10 +340,15 @@ void TuyaUART::handle_command_(uint8_t command, uint8_t version, const uint8_t *
     answered = false;
   if (answered) {
     this->expected_response_.reset();
-    // an answered query ends a row of unanswered ones
-    if (this->command_queue_.front().cmd == TuyaCommandType::DATAPOINT_QUERY)
-      this->datapoint_query_misses_ = 0;
-    this->command_queue_.erase(command_queue_.begin());
+    if (this->command_queue_.empty()) {
+      // a reply wait always has its command at the front of the queue
+      ESP_LOGW(TAG, "Reply arrived without a queued command");
+    } else {
+      // an answered query ends a row of unanswered ones
+      if (this->command_queue_.front().cmd == TuyaCommandType::DATAPOINT_QUERY)
+        this->datapoint_query_misses_ = 0;
+      this->command_queue_.erase(command_queue_.begin());
+    }
 #ifdef USE_TUYA_MCU_WATCHDOG
     // answered at the first send and within the reply wait: a blocked loop pass reads an overdue reply here
     const bool in_time = !this->resent_ && millis() - this->last_command_timestamp_ <= RESPONSE_TIMEOUT;
