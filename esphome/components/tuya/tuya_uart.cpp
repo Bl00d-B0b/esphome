@@ -865,9 +865,11 @@ void TuyaUART::process_command_queue_() {
       // a reply wait always has its command at the front of the queue
       ESP_LOGW(TAG, "Reply wait ended without a queued command");
       this->resent_ = false;
-    } else if (!this->resent_ && this->command_queue_.front().cmd != TuyaCommandType::DATAPOINT_DELIVER) {
+    } else if (!this->resent_ && this->command_queue_.front().cmd != TuyaCommandType::DATAPOINT_DELIVER &&
+               !(this->command_queue_.front().cmd == TuyaCommandType::DATAPOINT_QUERY &&
+                 this->init_state_ == TuyaInitState::INIT_DONE)) {
       // stays at the front of the queue and is sent once more; a datapoint command is sent once, as on some
-      // devices every write is a key press
+      // devices every write is a key press, and so is the query that follows a write without a report
       this->resent_ = true;
     } else {
       this->resent_ = false;
@@ -889,17 +891,22 @@ void TuyaUART::process_command_queue_() {
         this->init_failed_ = this->heartbeat_ && !query_given_up;
         this->log_init_failure_();
       } else if (dropped == TuyaCommandType::DATAPOINT_DELIVER) {
-        // The MCU may have taken it without a report: a datapoint query brings the entities to its real state
-        if (this->datapoint_query_) {
+        // The MCU may have taken it without a report: a datapoint query brings the entities to its real state. Not
+        // with datapoint_query: false, before the initialization ends, or to an MCU that left three queries unanswered
+        if (this->datapoint_query_ && this->init_state_ == TuyaInitState::INIT_DONE &&
+            this->datapoint_query_misses_ < MAX_DATAPOINT_QUERY_MISSES &&
+            std::none_of(
+                this->command_queue_.begin(), this->command_queue_.end(),
+                [](const TuyaCommand &c) { return c.cmd == TuyaCommandType::DATAPOINT_QUERY; })) {
           ESP_LOGW(TAG, "Datapoint command got no report from the MCU, dropped, datapoints queried");
+          this->command_queue_.push_back(TuyaCommand{.cmd = TuyaCommandType::DATAPOINT_QUERY, .payload = {}});
         } else {
           ESP_LOGW(TAG, "Datapoint command got no report from the MCU, dropped");
         }
-        if (this->datapoint_query_ && this->init_state_ == TuyaInitState::INIT_DONE &&
-            std::none_of(this->command_queue_.begin(), this->command_queue_.end(),
-                         [](const TuyaCommand &c) { return c.cmd == TuyaCommandType::DATAPOINT_QUERY; })) {
-          this->command_queue_.push_back(TuyaCommand{.cmd = TuyaCommandType::DATAPOINT_QUERY, .payload = {}});
-        }
+      } else if (dropped == TuyaCommandType::DATAPOINT_QUERY && this->init_state_ == TuyaInitState::INIT_DONE) {
+        if (this->datapoint_query_misses_ < MAX_DATAPOINT_QUERY_MISSES)
+          this->datapoint_query_misses_++;
+        ESP_LOGD(TAG, "Datapoint query got no reply, dropped");
       } else if (dropped == TuyaCommandType::HEARTBEAT) {
         // logged and counted below
       } else if (this->init_state_ != TuyaInitState::INIT_DONE) {
@@ -1099,10 +1106,12 @@ void TuyaUART::send_datapoint_command(uint8_t datapoint_id, TuyaDatapointType da
 
 void TuyaUART::republish_datapoint_(uint8_t datapoint_id) {
   const TuyaDatapoint *datapoint = this->get_datapoint_(datapoint_id);
-  if (datapoint != nullptr) {
-    const TuyaDatapoint last = *datapoint;
-    this->handle_datapoint_(last, true);
+  if (datapoint == nullptr) {
+    ESP_LOGD(TAG, "No MCU value to restore for datapoint %u", datapoint_id);
+    return;
   }
+  const TuyaDatapoint last = *datapoint;
+  this->handle_datapoint_(last, true);
 }
 
 void TuyaUART::set_status_pin_() {
