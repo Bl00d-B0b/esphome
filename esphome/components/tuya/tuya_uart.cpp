@@ -866,8 +866,8 @@ void TuyaUART::process_command_queue_() {
       ESP_LOGW(TAG, "Reply wait ended without a queued command");
       this->resent_ = false;
     } else if (!this->resent_ && this->command_queue_.front().cmd != TuyaCommandType::DATAPOINT_DELIVER &&
-               !(this->command_queue_.front().cmd == TuyaCommandType::DATAPOINT_QUERY &&
-                 this->init_state_ == TuyaInitState::INIT_DONE)) {
+               (this->command_queue_.front().cmd != TuyaCommandType::DATAPOINT_QUERY ||
+                this->init_state_ != TuyaInitState::INIT_DONE)) {
       // stays at the front of the queue and is sent once more; a datapoint command is sent once, as on some
       // devices every write is a key press, and so is the query that follows a write without a report
       this->resent_ = true;
@@ -1107,7 +1107,7 @@ void TuyaUART::send_datapoint_command(uint8_t datapoint_id, TuyaDatapointType da
 void TuyaUART::republish_datapoint_(uint8_t datapoint_id) {
   const TuyaDatapoint *datapoint = this->get_datapoint_(datapoint_id);
   if (datapoint == nullptr) {
-    ESP_LOGD(TAG, "No MCU value to restore for datapoint %u", datapoint_id);
+    ESP_LOGW(TAG, "No MCU value to restore for datapoint %u, its entities keep the value not sent", datapoint_id);
     return;
   }
   const TuyaDatapoint last = *datapoint;
