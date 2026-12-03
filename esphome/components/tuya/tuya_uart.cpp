@@ -38,6 +38,8 @@ static constexpr uint32_t INIT_HEARTBEAT_INTERVAL = 3000;
 static constexpr uint32_t HEARTBEAT_INTERVAL = 15000;
 static constexpr uint32_t RESPONSE_TIMEOUT = 1000;
 static constexpr uint8_t MAX_DATAPOINT_QUERY_MISSES = 3;
+// after three misses a write without a report is followed by a query at most this often
+static constexpr uint32_t DATAPOINT_QUERY_RETRY_INTERVAL = 600000;
 static constexpr uint32_t RX_FRAME_TIMEOUT = 400;
 static constexpr uint32_t FORCE_TIME_SYNC_CHECK_INTERVAL = 1000;
 #ifdef USE_TUYA_MCU_WATCHDOG_RESET
@@ -900,12 +902,13 @@ void TuyaUART::process_command_queue_() {
         this->log_init_failure_();
       } else if (dropped == TuyaCommandType::DATAPOINT_DELIVER) {
         // The MCU may have taken it without a report: a datapoint query brings the entities to its real state. Not
-        // with datapoint_query: false, before the initialization ends, or to an MCU that left three queries unanswered
+        // with datapoint_query: false or before the initialization ends; to an MCU that left three queries unanswered
+        // once in 10 min
         if (this->datapoint_query_ && this->init_state_ == TuyaInitState::INIT_DONE &&
-            this->datapoint_query_misses_ < MAX_DATAPOINT_QUERY_MISSES &&
-            std::none_of(
-                this->command_queue_.begin(), this->command_queue_.end(),
-                [](const TuyaCommand &c) { return c.cmd == TuyaCommandType::DATAPOINT_QUERY; })) {
+            (this->datapoint_query_misses_ < MAX_DATAPOINT_QUERY_MISSES ||
+             millis() - this->datapoint_query_miss_time_ >= DATAPOINT_QUERY_RETRY_INTERVAL) &&
+            std::none_of(this->command_queue_.begin(), this->command_queue_.end(),
+                         [](const TuyaCommand &c) { return c.cmd == TuyaCommandType::DATAPOINT_QUERY; })) {
           ESP_LOGW(TAG, "Datapoint command got no report from the MCU, dropped, datapoints queried");
           this->command_queue_.push_back(TuyaCommand{.cmd = TuyaCommandType::DATAPOINT_QUERY, .payload = {}});
         } else {
@@ -915,9 +918,11 @@ void TuyaUART::process_command_queue_() {
         const bool counted_out = this->datapoint_query_misses_ == MAX_DATAPOINT_QUERY_MISSES - 1;
         if (this->datapoint_query_misses_ < MAX_DATAPOINT_QUERY_MISSES)
           this->datapoint_query_misses_++;
+        this->datapoint_query_miss_time_ = millis();
         if (counted_out) {
           ESP_LOGW(TAG,
-                   "MCU left %u datapoint queries unanswered, none follows a write without a report until it restarts",
+                   "MCU left %u datapoint queries unanswered, a write without a report is followed by one query "
+                   "in 10 min at most",
                    MAX_DATAPOINT_QUERY_MISSES);
         } else {
           ESP_LOGD(TAG, "Datapoint query got no reply, dropped");

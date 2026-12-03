@@ -228,6 +228,7 @@ class TuyaUART final : public Tuya, public uart::UARTDevice {
   bool init_failed_{false};
   bool init_failure_logged_{false};
   uint8_t datapoint_query_misses_{0};                                // unanswered datapoint queries since the MCU start
+  uint32_t datapoint_query_miss_time_{0};                            // time of the last unanswered datapoint query
   TuyaInitState init_failure_state_{TuyaInitState::INIT_HEARTBEAT};  // step of the last logged failure
   uint8_t wifi_status_retries_{0};                                   // WiFi status sends without a reply
   uint8_t protocol_version_ = -1;
