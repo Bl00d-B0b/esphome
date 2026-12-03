@@ -315,12 +315,6 @@ bool TuyaUART::handle_frame_(const uint8_t *frame, size_t len) {
 void TuyaUART::handle_command_(uint8_t command, uint8_t version, const uint8_t *buffer, size_t len) {
   TuyaCommandType command_type = (TuyaCommandType) command;
 
-  // a heartbeat reply has one byte of data; without it, it is not counted as an answer
-  if (command_type == TuyaCommandType::HEARTBEAT && len == 0) {
-    ESP_LOGW(TAG, "Heartbeat reply without data, ignored");
-    return;
-  }
-
 #ifdef USE_TUYA_WEATHER
   // an ack that comes before the frame has left is not for it
   if (this->weather_tx_active_ && command_type == TuyaCommandType::WEATHER_DATA && !this->finish_weather_tx_())
@@ -368,8 +362,8 @@ void TuyaUART::handle_command_(uint8_t command, uint8_t version, const uint8_t *
     }
 #endif
 #ifdef USE_TUYA_MCU_WATCHDOG_RESET
-    // only an answer in time: a stalled MCU answers late
-    if (command_type == TuyaCommandType::HEARTBEAT && in_time &&
+    // only an answer in time with its status byte: a stalled MCU answers late
+    if (command_type == TuyaCommandType::HEARTBEAT && in_time && len != 0 &&
         (this->tx_break_unconfirmed_ || this->tx_break_failures_ != 0)) {
       // without a reset before it, the answer ends a run of skipped resets
       if (this->tx_break_unconfirmed_) {
