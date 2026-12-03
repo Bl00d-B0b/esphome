@@ -388,10 +388,14 @@ void TuyaUART::handle_command_(uint8_t command, uint8_t version, const uint8_t *
 #endif
   switch (command_type) {
     case TuyaCommandType::HEARTBEAT:
-      ESP_LOGV(TAG, "MCU Heartbeat (0x%02X)", buffer[0]);
+      if (len == 0) {
+        ESP_LOGD(TAG, "MCU Heartbeat without a status byte, not taken as a restart");
+      } else {
+        ESP_LOGV(TAG, "MCU Heartbeat (0x%02X)", buffer[0]);
+      }
       this->protocol_version_ = version;
       this->heartbeat_missed_ = false;
-      if (buffer[0] == 0) {
+      if (len != 0 && buffer[0] == 0) {
         ESP_LOGI(TAG, "MCU restarted");
         this->init_state_ = TuyaInitState::INIT_HEARTBEAT;
 #ifdef USE_TUYA_WEATHER
@@ -1125,6 +1129,11 @@ void TuyaUART::send_datapoint_command(uint8_t datapoint_id, TuyaDatapointType da
 }
 
 void TuyaUART::republish_datapoint_(uint8_t datapoint_id) {
+  if (std::find(this->ignore_mcu_update_on_datapoints_.begin(), this->ignore_mcu_update_on_datapoints_.end(),
+                datapoint_id) != this->ignore_mcu_update_on_datapoints_.end()) {
+    ESP_LOGW(TAG, "Datapoint %u ignores MCU updates, its entities keep the value not sent", datapoint_id);
+    return;
+  }
   const TuyaDatapoint *datapoint = this->get_datapoint_(datapoint_id);
   if (datapoint == nullptr) {
     ESP_LOGW(TAG, "No MCU value to restore for datapoint %u, its entities keep the value not sent", datapoint_id);
