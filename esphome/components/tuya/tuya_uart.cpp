@@ -340,6 +340,9 @@ void TuyaUART::handle_command_(uint8_t command, uint8_t version, const uint8_t *
     answered = false;
   if (answered) {
     this->expected_response_.reset();
+    // an answered query ends a row of unanswered ones
+    if (this->command_queue_.front().cmd == TuyaCommandType::DATAPOINT_QUERY)
+      this->datapoint_query_misses_ = 0;
     this->command_queue_.erase(command_queue_.begin());
 #ifdef USE_TUYA_MCU_WATCHDOG
     // answered at the first send and within the reply wait: a blocked loop pass reads an overdue reply here
@@ -904,9 +907,14 @@ void TuyaUART::process_command_queue_() {
           ESP_LOGW(TAG, "Datapoint command got no report from the MCU, dropped");
         }
       } else if (dropped == TuyaCommandType::DATAPOINT_QUERY && this->init_state_ == TuyaInitState::INIT_DONE) {
-        if (this->datapoint_query_misses_ < MAX_DATAPOINT_QUERY_MISSES)
-          this->datapoint_query_misses_++;
-        ESP_LOGD(TAG, "Datapoint query got no reply, dropped");
+        if (this->datapoint_query_misses_ < MAX_DATAPOINT_QUERY_MISSES &&
+            ++this->datapoint_query_misses_ == MAX_DATAPOINT_QUERY_MISSES) {
+          ESP_LOGW(TAG,
+                   "MCU left %u datapoint queries unanswered, none follows a write without a report until it restarts",
+                   MAX_DATAPOINT_QUERY_MISSES);
+        } else {
+          ESP_LOGD(TAG, "Datapoint query got no reply, dropped");
+        }
       } else if (dropped == TuyaCommandType::HEARTBEAT) {
         // logged and counted below
       } else if (this->init_state_ != TuyaInitState::INIT_DONE) {
