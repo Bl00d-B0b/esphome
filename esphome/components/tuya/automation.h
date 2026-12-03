@@ -27,7 +27,17 @@ template<typename... Ts> class TuyaSendWeatherAction final : public Action<Ts...
   void add_string(const char *key, const char *constant) {
     this->entries_.push_back(Entry{key, true, {}, {}, constant});
   }
-  void play(const Ts &...x) override {
+  // the actions after it run only when the values were taken
+  void play_complex(const Ts &...x) override {
+    if (this->send_(x...)) {
+      this->num_running_++;
+      this->play_next_(x...);
+    }
+  }
+  void play(const Ts &...x) override { this->send_(x...); }
+
+ protected:
+  bool send_(const Ts &...x) {
     this->values_.resize(this->entries_.size());
     size_t i = 0;
     for (auto &e : this->entries_) {
@@ -41,10 +51,8 @@ template<typename... Ts> class TuyaSendWeatherAction final : public Action<Ts...
         value.value_string = e.string_value.value(x...);
       }
     }
-    this->parent_->send_weather(this->values_);
+    return this->parent_->send_weather(this->values_);
   }
-
- protected:
   struct Entry {
     const char *key;  // codegen literal
     bool is_string;

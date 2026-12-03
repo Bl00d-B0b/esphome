@@ -52,8 +52,10 @@ void TuyaUART::reset_weather_() {
   this->last_weather_sent_ = this->last_weather_demand_ = this->weather_retries_ = 0;
   this->weather_update_empty_ = this->weather_demand_pending_ = false;
   this->weather_last_complete_ = this->weather_in_flight_ = false;
+  if (!this->weather_frames_.empty()) {
+    ESP_LOGW(TAG, "Weather service reset, %u queued weather frames dropped", (unsigned) this->weather_frames_.size());
+  }
   this->weather_frames_.clear();
-  // a frame on the wire is written to its end from weather_buffer_ and then neither waited for nor sent again
   if (this->expected_response_ == TuyaCommandType::WEATHER_DATA)
     this->expected_response_.reset();
   // a frame that waits for its second send takes that state with it
@@ -126,7 +128,6 @@ void TuyaUART::handle_weather_enable_(const uint8_t *buffer, size_t len) {
     ESP_LOGD(TAG, "  Weather key %s", key.c_str());
   }
   this->start_weather_interval_();
-  // one answer waits at most: the next try sends the keys of this request
   if (this->init_state_ == TuyaInitState::INIT_DONE && this->weather_answer_queued_()) {
     this->start_weather_retry_();
   } else if (this->init_state_ == TuyaInitState::INIT_DONE) {
@@ -173,8 +174,8 @@ void TuyaUART::retry_weather_() {
 void TuyaUART::handle_weather_request_() {
   uint32_t now = App.get_loop_component_start_time();
   const bool queued = this->weather_answer_queued_();
-  bool answered =
-      queued || (this->last_weather_sent_ != 0 && now - this->last_weather_sent_ < WEATHER_REQUEST_DEBOUNCE);
+  bool answered = queued || (this->weather_last_complete_ && this->last_weather_sent_ != 0 &&
+                             now - this->last_weather_sent_ < WEATHER_REQUEST_DEBOUNCE);
   bool refused =
       !answered && this->last_weather_demand_ != 0 && now - this->last_weather_demand_ < WEATHER_DEMAND_MIN_INTERVAL;
   std::vector<uint8_t> payload = this->take_weather_buffer_();
@@ -213,7 +214,7 @@ void TuyaUART::handle_weather_request_() {
         if (kind == TuyaWeatherFrame::COMPLETE)
           kind = TuyaWeatherFrame::DEMAND;
       }
-    } else if (this->weather_last_complete_) {
+    } else {
       this->last_weather_demand_ = now;
     }
     return;
@@ -285,8 +286,6 @@ bool TuyaUART::weather_key_requested_(StringRef key) const {
   return std::find(this->weather_keys_.begin(), this->weather_keys_.end(), base) != this->weather_keys_.end();
 }
 
-// A source is left out when the MCU did not ask for its key, when an automation gave the value, and in a
-// forecast when a value or a source for <key>.0 takes the place of the plain key
 bool TuyaUART::weather_source_skipped_(const char *key) {
   if (!this->weather_key_requested_(StringRef(key))) {
     this->weather_unrequested_++;
@@ -356,8 +355,10 @@ void TuyaUART::handle_weather_lost_() {
     return;
   TuyaWeatherFrame kind = this->weather_frames_.front();
   this->weather_frames_.erase(this->weather_frames_.begin());
-  if (kind == TuyaWeatherFrame::VALUES)
+  if (kind == TuyaWeatherFrame::VALUES) {
+    ESP_LOGW(TAG, "The values of a tuya.send_weather are lost, not sent again");
     return;
+  }
   if (this->weather_retries_ >= WEATHER_MAX_RETRIES) {
     this->weather_demand_pending_ = false;
     ESP_LOGW(TAG, "Weather data not acknowledged after %u tries, giving up", WEATHER_MAX_RETRIES);

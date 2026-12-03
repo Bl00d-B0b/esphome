@@ -337,6 +337,18 @@ TEST_F(TuyaWeatherTest, IncompleteAnswerDoesNotStartTheRequestLimit) {
   EXPECT_EQ(this->weather_frame_(), expected);
 }
 
+TEST_F(TuyaWeatherTest, IncompleteAnswerDoesNotCoverARequestRightAfterIt) {
+  this->sut_.add_on_weather_request_callback([this](const std::vector<std::string> &) {
+    this->sut_.send_weather({string_value("w.conditionNum", std::string(100, 'a')), int_value("w.temp", 21)});
+  });
+  Bytes expected{0x01};
+  put_entry(expected, "w.temp", 0x00, {0x00, 0x00, 0x00, 0x15});
+  EXPECT_EQ(this->request_(), 0x00);
+  EXPECT_EQ(this->weather_frame_(), expected);
+  EXPECT_EQ(this->request_(), 0x00);
+  EXPECT_EQ(this->weather_frame_(), expected);
+}
+
 TEST_F(TuyaWeatherTest, SecondRequestIsRefusedUntilTheMcuRestarts) {
   this->sut_.add_on_weather_request_callback(
       [this](const std::vector<std::string> &) { this->sut_.send_weather({int_value("w.temp", 21)}); });
