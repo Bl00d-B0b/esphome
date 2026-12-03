@@ -27,7 +27,7 @@ template<typename... Ts> class TuyaSendWeatherAction final : public Action<Ts...
   void add_string(const char *key, const char *constant) {
     this->entries_.push_back(Entry{key, true, {}, {}, constant});
   }
-  // the actions after it run only when the values were taken
+  Trigger<Ts...> *get_error_trigger() { return &this->error_trigger_; }
   void play_complex(const Ts &...x) override {
     if (this->send_(x...)) {
       this->num_running_++;
@@ -51,7 +51,10 @@ template<typename... Ts> class TuyaSendWeatherAction final : public Action<Ts...
         value.value_string = e.string_value.value(x...);
       }
     }
-    return this->parent_->send_weather(this->values_);
+    if (this->parent_->send_weather(this->values_))
+      return true;
+    this->error_trigger_.trigger(x...);
+    return false;
   }
   struct Entry {
     const char *key;  // codegen literal
@@ -61,6 +64,7 @@ template<typename... Ts> class TuyaSendWeatherAction final : public Action<Ts...
     const char *constant{nullptr};  // codegen literal of a string that is no lambda
   };
   TuyaUART *parent_;
+  Trigger<Ts...> error_trigger_;
   FixedVector<Entry> entries_;
   std::vector<TuyaWeatherValue> values_;
 };

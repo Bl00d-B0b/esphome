@@ -12,6 +12,7 @@ from esphome.const import (
     CONF_HEARTBEAT,
     CONF_ID,
     CONF_INVERTED,
+    CONF_ON_ERROR,
     CONF_RX_PIN,
     CONF_SENSOR_DATAPOINT,
     CONF_TIME_ID,
@@ -412,10 +413,7 @@ async def to_code(config: ConfigType | AutoLoad) -> None:
         cg.add(var.init_weather_sources(sensors, len(sources) - sensors))
         for key in sources:
             source = await cg.get_variable(weather[key])
-            if weather_key_takes_sensor(key):
-                cg.add(var.add_weather_sensor(key, source))
-            else:
-                cg.add(var.add_weather_text_sensor(key, source))
+            cg.add(var.add_weather_source(key, source))
         for conf in weather.get(CONF_ON_WEATHER_REQUEST, []):
             await automation.build_callback_automation(
                 var,
@@ -440,7 +438,7 @@ def FILTER_SOURCE_FILES() -> list[str]:
 
 
 def validate_send_weather(config: ConfigType) -> ConfigType:
-    if not _weather_sources(config, (CONF_ID,)):
+    if not _weather_sources(config, (CONF_ID, CONF_ON_ERROR)):
         raise cv.Invalid("tuya.send_weather needs at least one Tuya key")
     return config
 
@@ -449,6 +447,7 @@ SEND_WEATHER_SCHEMA = cv.All(
     cv.Schema(
         {
             cv.GenerateID(): cv.use_id(TuyaUART),
+            cv.Optional(CONF_ON_ERROR): automation.validate_automation(single=True),
             # the key decides the type: a string or an int32
             **{
                 cv.Optional(key): cv.templatable(
@@ -474,13 +473,15 @@ async def tuya_send_weather_to_code(
 ) -> MockObj:
     cg.add_define("USE_TUYA_WEATHER")
     parent = await cg.get_variable(config[CONF_ID])
-    var = cg.new_Pvariable(action_id, template_arg, parent, len(config) - 1)
-    for key, value in config.items():
-        if key == CONF_ID:
-            continue
+    sources = _weather_sources(config, (CONF_ID, CONF_ON_ERROR))
+    var = cg.new_Pvariable(action_id, template_arg, parent, len(sources))
+    for key in sources:
+        value = config[key]
         string = weather_key_is_string(key)
         if not string or cg.is_template(value):
             type_ = cg.std_string if string else cg.int32
             value = await cg.templatable(value, args, type_)
         cg.add((var.add_string if string else var.add_int)(key, value))
+    if error := config.get(CONF_ON_ERROR):
+        await automation.build_automation(var.get_error_trigger(), args, error)
     return var

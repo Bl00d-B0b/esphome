@@ -79,10 +79,10 @@ void TuyaUART::keep_weather_buffer_(std::vector<uint8_t> &buffer) {
 void TuyaUART::add_pending_weather_(StringRef key, bool is_string, int32_t value_int, StringRef value_string) {
   if (this->pending_weather_count_ == this->pending_weather_.size()) {
     if (this->pending_weather_count_ == WEATHER_MAX_VALUES) {
-      if (!this->weather_incomplete_) {
+      if (!this->weather_overflow_) {
         ESP_LOGW(TAG, "Weather: more than %u values, the rest not sent", (unsigned) WEATHER_MAX_VALUES);
       }
-      this->weather_incomplete_ = true;
+      this->weather_incomplete_ = this->weather_overflow_ = true;
       return;
     }
     this->pending_weather_.emplace_back();
@@ -159,7 +159,7 @@ void TuyaUART::retry_weather_() {
     this->skip_weather_retry_ = false;
     return;
   }
-  if (this->weather_answer_queued_())
+  if (this->weather_answer_queued_() || this->init_state_ != TuyaInitState::INIT_DONE)
     return;
   this->weather_retries_++;
   if (this->request_weather_())
@@ -240,7 +240,7 @@ void TuyaUART::update_weather_() {
   if (this->last_weather_sent_ != 0 &&
       App.get_loop_component_start_time() - this->last_weather_sent_ < this->weather_update_interval_ / 2)
     return;
-  if (this->weather_answer_queued_())
+  if (this->weather_answer_queued_() || this->init_state_ != TuyaInitState::INIT_DONE)
     return;
   const bool empty = !this->request_weather_();
   if (empty && !this->weather_update_empty_) {
@@ -368,11 +368,9 @@ void TuyaUART::handle_weather_lost_() {
 }
 
 bool TuyaUART::collect_weather_(std::vector<uint8_t> &payload) {
-  this->weather_incomplete_ = false;
-  if (this->init_state_ != TuyaInitState::INIT_DONE) {
-    ESP_LOGD(TAG, "Weather data not sent, MCU not initialised yet");
+  this->weather_incomplete_ = this->weather_overflow_ = false;
+  if (this->init_state_ != TuyaInitState::INIT_DONE)  // the callers skip quietly before the initialization
     return false;
-  }
   this->pending_weather_count_ = this->weather_unrequested_ = 0;
   this->collecting_weather_ = true;
   this->weather_request_callback_.call(this->weather_keys_);

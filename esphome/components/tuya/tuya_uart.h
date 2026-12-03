@@ -145,10 +145,10 @@ class TuyaUART final : public Tuya, public uart::UARTDevice {
 #endif
   }
 #ifdef USE_SENSOR
-  void add_weather_sensor(const char *key, sensor::Sensor *source) { this->weather_sensors_.emplace_back(key, source); }
+  void add_weather_source(const char *key, sensor::Sensor *source) { this->weather_sensors_.emplace_back(key, source); }
 #endif
 #ifdef USE_TEXT_SENSOR
-  void add_weather_text_sensor(const char *key, text_sensor::TextSensor *source) {
+  void add_weather_source(const char *key, text_sensor::TextSensor *source) {
     this->weather_text_sensors_.emplace_back(key, source);
   }
 #endif
@@ -288,6 +288,7 @@ class TuyaUART final : public Tuya, public uart::UARTDevice {
   bool weather_enabled_ = false;          // MCU sent 0x20 (or 0x34/0x03)
   bool collecting_weather_ = false;       // inside collect_weather_: send_weather() collects into pending_weather_
   bool weather_incomplete_ = false;       // last answer left out a value (no state, out of range, too long)
+  bool weather_overflow_ = false;         // last answer had more than WEATHER_MAX_VALUES values
   std::vector<std::string> weather_keys_;
   uint8_t weather_forecast_days_ = 0;  // w.date.N in the enable list: values w.<key>.<day> for day < N
   std::vector<TuyaWeatherValue> pending_weather_;

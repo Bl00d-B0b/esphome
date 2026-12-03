@@ -531,8 +531,8 @@ TEST_F(TuyaWeatherTest, EnableWithTooManyKeysIsRefused) {
 TEST_F(TuyaWeatherTest, RequestWithoutEnableSendsConfiguredForecastWithDays) {
   sensor::Sensor today, tomorrow;
   this->sut_.init_weather_sources(2, 0);
-  this->sut_.add_weather_sensor("w.temp", &today);
-  this->sut_.add_weather_sensor("w.temp.1", &tomorrow);
+  this->sut_.add_weather_source("w.temp", &today);
+  this->sut_.add_weather_source("w.temp.1", &tomorrow);
   today.publish_state(21.0f);
   tomorrow.publish_state(19.0f);
   EXPECT_EQ(this->request_(), 0x00);
@@ -555,8 +555,8 @@ TEST_F(TuyaWeatherTest, MalformedEnableTurnsTheServiceOff) {
 TEST_F(TuyaWeatherTest, SensorSourcesAreRoundedAndWindSpeedIsAString) {
   sensor::Sensor temp, wind;
   this->sut_.init_weather_sources(2, 0);
-  this->sut_.add_weather_sensor("w.temp", &temp);
-  this->sut_.add_weather_sensor("w.windSpeed", &wind);
+  this->sut_.add_weather_source("w.temp", &temp);
+  this->sut_.add_weather_source("w.windSpeed", &wind);
   temp.publish_state(-2.6f);
   wind.publish_state(3.5f);
   EXPECT_EQ(this->request_(), 0x00);
@@ -569,7 +569,7 @@ TEST_F(TuyaWeatherTest, SensorSourcesAreRoundedAndWindSpeedIsAString) {
 TEST_F(TuyaWeatherTest, TextSensorSourceIsSentAsAString) {
   text_sensor::TextSensor dir;
   this->sut_.init_weather_sources(0, 1);
-  this->sut_.add_weather_text_sensor("w.windDir", &dir);
+  this->sut_.add_weather_source("w.windDir", &dir);
   dir.publish_state("NE");
   EXPECT_EQ(this->request_(), 0x00);
   Bytes expected{0x01};
@@ -582,9 +582,9 @@ TEST_F(TuyaWeatherTest, SourceWithoutAStateIsLeftOut) {
   sensor::Sensor temp, humidity;
   text_sensor::TextSensor dir;
   this->sut_.init_weather_sources(2, 1);
-  this->sut_.add_weather_sensor("w.temp", &temp);
-  this->sut_.add_weather_sensor("w.humidity", &humidity);
-  this->sut_.add_weather_text_sensor("w.windDir", &dir);
+  this->sut_.add_weather_source("w.temp", &temp);
+  this->sut_.add_weather_source("w.humidity", &humidity);
+  this->sut_.add_weather_source("w.windDir", &dir);
   temp.publish_state(21.0f);
   Bytes expected{0x01};
   put_entry(expected, "w.temp", 0x00, {0x00, 0x00, 0x00, 0x15});
@@ -599,8 +599,8 @@ TEST_F(TuyaWeatherTest, NoSourceWithAStateGetsFailureResult) {
   sensor::Sensor temp;
   text_sensor::TextSensor dir;
   this->sut_.init_weather_sources(1, 1);
-  this->sut_.add_weather_sensor("w.temp", &temp);
-  this->sut_.add_weather_text_sensor("w.windDir", &dir);
+  this->sut_.add_weather_source("w.temp", &temp);
+  this->sut_.add_weather_source("w.windDir", &dir);
   EXPECT_EQ(this->request_(), 0x01);
   this->expect_nothing_sent_();
 }
@@ -608,8 +608,8 @@ TEST_F(TuyaWeatherTest, NoSourceWithAStateGetsFailureResult) {
 TEST_F(TuyaWeatherTest, SensorOutOfTheInt32RangeIsLeftOut) {
   sensor::Sensor pressure, humidity;
   this->sut_.init_weather_sources(2, 0);
-  this->sut_.add_weather_sensor("w.pressure", &pressure);
-  this->sut_.add_weather_sensor("w.humidity", &humidity);
+  this->sut_.add_weather_source("w.pressure", &pressure);
+  this->sut_.add_weather_source("w.humidity", &humidity);
   pressure.publish_state(3e9f);
   humidity.publish_state(49.5f);
   EXPECT_EQ(this->request_(), 0x00);
@@ -621,8 +621,8 @@ TEST_F(TuyaWeatherTest, SensorOutOfTheInt32RangeIsLeftOut) {
 TEST_F(TuyaWeatherTest, WindSpeedThatDoesNotFitIsLeftOut) {
   sensor::Sensor wind, humidity;
   this->sut_.init_weather_sources(2, 0);
-  this->sut_.add_weather_sensor("w.windSpeed", &wind);
-  this->sut_.add_weather_sensor("w.humidity", &humidity);
+  this->sut_.add_weather_source("w.windSpeed", &wind);
+  this->sut_.add_weather_source("w.humidity", &humidity);
   wind.publish_state(1e20f);
   humidity.publish_state(50.0f);
   EXPECT_EQ(this->request_(), 0x00);
@@ -635,8 +635,8 @@ TEST_F(TuyaWeatherTest, WindSpeedThatDoesNotFitIsLeftOut) {
 TEST_F(TuyaWeatherTest, AutomationValueReplacesTheSource) {
   sensor::Sensor temp, humidity;
   this->sut_.init_weather_sources(2, 0);
-  this->sut_.add_weather_sensor("w.temp", &temp);
-  this->sut_.add_weather_sensor("w.humidity", &humidity);
+  this->sut_.add_weather_source("w.temp", &temp);
+  this->sut_.add_weather_source("w.humidity", &humidity);
   temp.publish_state(21.0f);
   humidity.publish_state(50.0f);
   this->sut_.add_on_weather_request_callback(
@@ -652,8 +652,8 @@ TEST_F(TuyaWeatherTest, AutomationValueReplacesTheSource) {
 TEST_F(TuyaWeatherTest, UnrequestedSourceWithoutAStateKeepsTheAnswerComplete) {
   sensor::Sensor temp, humidity;
   this->sut_.init_weather_sources(2, 0);
-  this->sut_.add_weather_sensor("w.temp", &temp);
-  this->sut_.add_weather_sensor("w.humidity", &humidity);
+  this->sut_.add_weather_source("w.temp", &temp);
+  this->sut_.add_weather_source("w.humidity", &humidity);
   temp.publish_state(21.0f);
   Bytes expected{0x01};
   put_entry(expected, "w.temp", 0x00, {0x00, 0x00, 0x00, 0x15});
