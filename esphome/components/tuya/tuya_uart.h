@@ -185,6 +185,7 @@ class TuyaUART final : public Tuya, public uart::UARTDevice {
   void finish_init_();
   void start_network_status_();
   void send_wifi_status_();
+  void resend_wifi_status_();
   uint8_t get_wifi_status_code_();
   uint8_t get_wifi_rssi_();
 
@@ -226,7 +227,7 @@ class TuyaUART final : public Tuya, public uart::UARTDevice {
   bool init_failure_logged_{false};
   uint8_t datapoint_query_misses_{0};                                // unanswered datapoint queries since the MCU start
   TuyaInitState init_failure_state_{TuyaInitState::INIT_HEARTBEAT};  // step of the last logged failure
-  uint8_t wifi_status_retries_{0};  // heartbeat: false, WiFi status sends without a reply
+  uint8_t wifi_status_retries_{0};                                   // WiFi status sends without a reply
   uint8_t protocol_version_ = -1;
   InternalGPIOPin *status_pin_{nullptr};
   int status_pin_reported_ = -1;

@@ -153,14 +153,7 @@ void TuyaUART::retry_init_() {
       this->send_empty_command_(TuyaCommandType::PRODUCT_QUERY);
       break;
     case TuyaInitState::INIT_WIFI:
-      // the status has no reply timeout: the third retry without a reply is the failure
-      if (this->wifi_status_retries_ < 3) {
-        this->wifi_status_retries_++;
-        if (this->wifi_status_retries_ == 3)
-          this->log_init_failure_();
-      }
-      // sent again by the status interval
-      this->wifi_status_ = -1;
+      this->resend_wifi_status_();
       break;
     case TuyaInitState::INIT_DATAPOINT:
       // as with a heartbeat: after the third miss the first report ends the initialization
@@ -170,6 +163,17 @@ void TuyaUART::retry_init_() {
     default:
       break;
   }
+}
+
+// The status has no reply timeout: the third retry without a reply is the failure
+void TuyaUART::resend_wifi_status_() {
+  if (this->wifi_status_retries_ < 3) {
+    this->wifi_status_retries_++;
+    if (this->wifi_status_retries_ == 3)
+      this->log_init_failure_();
+  }
+  // sent again by the status interval
+  this->wifi_status_ = -1;
 }
 
 // Without a heartbeat no reply restarts a failed step: it is sent again every 3 s until answered
@@ -405,6 +409,9 @@ void TuyaUART::handle_command_(uint8_t command, uint8_t version, const uint8_t *
       if (this->init_state_ == TuyaInitState::INIT_HEARTBEAT) {
         this->init_state_ = TuyaInitState::INIT_PRODUCT;
         this->send_empty_command_(TuyaCommandType::PRODUCT_QUERY);
+      } else if (this->init_state_ == TuyaInitState::INIT_WIFI) {
+        // the MCU answers but not the WiFi status
+        this->resend_wifi_status_();
       }
       break;
     case TuyaCommandType::PRODUCT_QUERY: {
@@ -469,6 +476,7 @@ void TuyaUART::handle_command_(uint8_t command, uint8_t version, const uint8_t *
           this->init_state_ = TuyaInitState::INIT_WIFI;
           // the status is sent again when the initialization starts over
           this->wifi_status_ = -1;
+          this->wifi_status_retries_ = 0;
           ESP_LOGV(TAG, "Configured WIFI_STATE periodic send");
           this->set_interval(WIFI_STATUS_INTERVAL_ID, 1000, [this] { this->send_wifi_status_(); });
         }
