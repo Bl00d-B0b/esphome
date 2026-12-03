@@ -465,7 +465,7 @@ bool TuyaUART::build_weather_payload_(std::span<const TuyaWeatherValue> values, 
   unsigned sent = 0;
   for (const auto &v : values) {
     if (!this->weather_key_requested_(StringRef(v.key))) {
-      ESP_LOGV(TAG, "Weather key %s not requested by the MCU, skipped", v.key.c_str());
+      ESP_LOGD(TAG, "Weather key %s not requested by the MCU, skipped", v.key.c_str());
       continue;
     }
     bool today = this->weather_forecast_days_ != 0 && !weather_key_has_day(StringRef(v.key));
