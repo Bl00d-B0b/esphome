@@ -824,7 +824,9 @@ void TuyaUART::continue_weather_tx_() {
     this->write_byte(sum_bytes(payload.data(), payload.size(), header_sum));
   } else if (at < payload.size() &&
              static_cast<int32_t>(millis() - this->weather_tx_end_) > static_cast<int32_t>(RESPONSE_TIMEOUT)) {
-    ESP_LOGW(TAG, "Weather data: the UART takes no bytes, frame given up");  // its reply wait runs out
+    // Its reply wait runs out. The MCU SDK parser fills the cut frame up to its length with the next commands,
+    // drops it on the checksum, then parses the frames inside it: the next commands come late, none is lost
+    ESP_LOGW(TAG, "Weather data: the UART takes no bytes, frame given up, the next commands may come late");
     this->weather_tx_offset_ = payload.size() + 1;
   }
   this->finish_weather_tx_();
