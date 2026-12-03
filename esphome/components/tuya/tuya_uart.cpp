@@ -1078,9 +1078,19 @@ void TuyaUART::send_datapoint_command(uint8_t datapoint_id, TuyaDatapointType da
   if (this->command_queue_.size() >= MAX_QUEUED_COMMANDS) {
     ESP_LOGW(TAG, "Datapoint %u command dropped: %u commands wait for the MCU", datapoint_id,
              static_cast<unsigned>(this->command_queue_.size()));
+    // The entity published the new value after this call: it goes back to the last value from the MCU
+    this->defer([this, datapoint_id]() { this->republish_datapoint_(datapoint_id); });
     return;
   }
   this->send_command_(TuyaCommand{.cmd = TuyaCommandType::DATAPOINT_DELIVER, .payload = std::move(buffer)});
+}
+
+void TuyaUART::republish_datapoint_(uint8_t datapoint_id) {
+  const TuyaDatapoint *datapoint = this->get_datapoint_(datapoint_id);
+  if (datapoint != nullptr) {
+    const TuyaDatapoint last = *datapoint;
+    this->handle_datapoint_(last);
+  }
 }
 
 void TuyaUART::set_status_pin_() {
