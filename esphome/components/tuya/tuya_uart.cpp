@@ -822,6 +822,10 @@ void TuyaUART::continue_weather_tx_() {
     this->weather_tx_offset_++;
     const uint8_t header_sum = 0x55 + 0xAA + 0x21 + (uint8_t) (payload.size() >> 8) + (uint8_t) payload.size();
     this->write_byte(sum_bytes(payload.data(), payload.size(), header_sum));
+  } else if (at < payload.size() &&
+             static_cast<int32_t>(millis() - this->weather_tx_end_) > static_cast<int32_t>(RESPONSE_TIMEOUT)) {
+    ESP_LOGW(TAG, "Weather data: the UART takes no bytes, frame given up");  // its reply wait runs out
+    this->weather_tx_offset_ = payload.size() + 1;
   }
   this->finish_weather_tx_();
   this->handling_frame_ = false;

@@ -270,7 +270,7 @@ class TuyaUART final : public Tuya, public uart::UARTDevice {
   void queue_weather_frame_(std::vector<uint8_t> &&payload, TuyaWeatherFrame kind);
   bool weather_answer_queued_() const;
   bool weather_key_requested_(StringRef key) const;
-  bool weather_source_skipped_(const char *key) const;
+  bool weather_source_skipped_(const char *key);
   uint8_t configured_weather_days_() const;
   TuyaWeatherFrame weather_answer_kind_() const;
   void add_pending_weather_(StringRef key, bool is_string, int32_t value_int, StringRef value_string);
@@ -302,6 +302,7 @@ class TuyaUART final : public Tuya, public uart::UARTDevice {
   bool skip_weather_update_ = false;              // the update_interval timer has not run yet
   bool weather_update_empty_ = false;             // the last tick or request found no value, warned once
   uint8_t weather_retries_ = 0;                   // tries since the last acknowledged answer
+  uint8_t weather_unrequested_ = 0;               // sources of the last collection the MCU did not ask for
   uint32_t last_weather_sent_ = 0;                // last answer the MCU acknowledged
   uint32_t last_weather_demand_ = 0;              // last acknowledged answer that counts against the 20 min limit
   CallbackManager<void(const std::vector<std::string> &)> weather_request_callback_{};
