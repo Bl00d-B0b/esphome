@@ -61,12 +61,39 @@ static TuyaCommandType init_step_query(TuyaInitState state) {
   }
 }
 
-// Whether a report holds a complete entry of the datapoint
+// Size of the entry at the start of a report, 0 for one that handle_datapoints_ stops at
+static size_t report_entry_size(const uint8_t *buffer, size_t len) {
+  if (len < 4)
+    return 0;
+  const size_t data_size = encode_uint16(buffer[2], buffer[3]);
+  if (data_size > len - 4)
+    return 0;
+  switch (static_cast<TuyaDatapointType>(buffer[1])) {
+    case TuyaDatapointType::RAW:
+    case TuyaDatapointType::STRING:
+      break;
+    case TuyaDatapointType::BOOLEAN:
+    case TuyaDatapointType::ENUM:
+      if (data_size != 1)
+        return 0;
+      break;
+    case TuyaDatapointType::INTEGER:
+      if (data_size != 4)
+        return 0;
+      break;
+    case TuyaDatapointType::BITMASK:
+      if (data_size != 1 && data_size != 2 && data_size != 4)
+        return 0;
+      break;
+    default:
+      return 0;
+  }
+  return 4 + data_size;
+}
+
+// Whether handle_datapoints_ publishes the datapoint from this report: entries after one it cannot parse are not read
 static bool report_has_datapoint(const uint8_t *buffer, size_t len, uint8_t id) {
-  while (len >= 4) {
-    const size_t entry_size = 4 + encode_uint16(buffer[2], buffer[3]);
-    if (entry_size > len)
-      return false;
+  while (const size_t entry_size = report_entry_size(buffer, len)) {
     if (buffer[0] == id)
       return true;
     buffer += entry_size;
@@ -100,6 +127,7 @@ void TuyaUART::setup() {
   }
 #endif
   if (this->status_pin_ != nullptr) {
+    this->status_pin_->setup();
     this->status_pin_->digital_write(false);
   }
 }
@@ -121,6 +149,12 @@ void TuyaUART::loop() {
   this->read_frames(this->reader_, handler, App.get_loop_component_start_time(), this->last_rx_char_timestamp_,
                     RX_FRAME_TIMEOUT);
   this->handling_frame_ = false;
+  // the reply to the query after a dropped write came without its datapoint: back to the last value from the MCU
+  if (this->queried_datapoint_pending_ && this->queried_datapoint_answered_ &&
+      App.get_loop_component_start_time() - this->queried_datapoint_answer_time_ >= RESPONSE_TIMEOUT) {
+    this->queried_datapoint_pending_ = false;
+    this->republish_datapoint_(this->queried_datapoint_id_);
+  }
   process_command_queue_();
 }
 
@@ -140,6 +174,11 @@ void TuyaUART::set_heartbeat_interval_(uint32_t interval) {
 
 // Ahead of the commands that wait: a backlog does not delay the check of the MCU
 void TuyaUART::send_heartbeat_() {
+#ifdef USE_TUYA_MCU_WATCHDOG_RESET
+  // nothing is written while TX is held low: the heartbeats of the timer would add up in the queue
+  if (this->tx_break_active_)
+    return;
+#endif
   const size_t first = std::min<size_t>(this->head_on_wire_() ? 1 : 0, this->command_queue_.size());
   this->command_queue_.insert(this->command_queue_.begin() + first,
                               TuyaCommand{.cmd = TuyaCommandType::HEARTBEAT, .payload = std::vector<uint8_t>{}});
@@ -233,6 +272,9 @@ void TuyaUART::dump_mcu_config_() {
   ESP_LOGCONFIG(TAG, "Tuya:");
   if (!this->heartbeat_ || this->datapoint_ack_) {
     ESP_LOGCONFIG(TAG, "  Heartbeat: %s, Datapoint Ack: %s", YESNO(this->heartbeat_), YESNO(this->datapoint_ack_));
+    if (!this->heartbeat_) {
+      ESP_LOGCONFIG(TAG, "  MCU restart is seen only from a heartbeat sent by the MCU, a silent MCU is not detected");
+    }
   }
   if (!this->datapoint_query_) {
     ESP_LOGCONFIG(TAG, "  Datapoint Query: NO");
@@ -318,7 +360,7 @@ void TuyaUART::handle_command_(uint8_t command, uint8_t version, const uint8_t *
 #ifdef USE_TUYA_WEATHER
   // an ack that comes before the frame has left is not for it
   if (this->weather_tx_active_ && command_type == TuyaCommandType::WEATHER_DATA && !this->finish_weather_tx_()) {
-    ESP_LOGD(TAG, "Weather ack before the end of the frame by the baud estimate, dropped");
+    ESP_LOGW(TAG, "Weather ack before the end of the frame by the baud estimate, dropped");
     return;
   }
 #endif
@@ -336,6 +378,19 @@ void TuyaUART::handle_command_(uint8_t command, uint8_t version, const uint8_t *
   if (answered && command_type == TuyaCommandType::HEARTBEAT && this->resent_ &&
       millis() - this->last_command_timestamp_ > RESPONSE_TIMEOUT)
     answered = false;
+#ifdef USE_TUYA_MCU_WATCHDOG_RESET
+  // after a reset a reply without its status byte is no answer: the heartbeat counts as missed and the resets
+  // add up to the reboot
+  if (answered && command_type == TuyaCommandType::HEARTBEAT && len == 0 &&
+      (this->tx_break_unconfirmed_ || this->tx_break_failures_ != 0)) {
+    answered = false;
+    // say why, once
+    if (!this->empty_heartbeat_logged_) {
+      ESP_LOGW(TAG, "MCU heartbeat reply without a status byte does not confirm the reset");
+      this->empty_heartbeat_logged_ = true;
+    }
+  }
+#endif
   if (answered) {
     this->expected_response_.reset();
     if (this->command_queue_.empty()) {
@@ -343,8 +398,12 @@ void TuyaUART::handle_command_(uint8_t command, uint8_t version, const uint8_t *
       ESP_LOGW(TAG, "Reply arrived without a queued command");
     } else {
       // an answered query ends a row of unanswered ones
-      if (this->command_queue_.front().cmd == TuyaCommandType::DATAPOINT_QUERY)
+      if (this->command_queue_.front().cmd == TuyaCommandType::DATAPOINT_QUERY) {
         this->datapoint_query_misses_ = 0;
+        // the datapoint of the dropped write may come in a later frame of the reply
+        this->queried_datapoint_answered_ = this->queried_datapoint_pending_;
+        this->queried_datapoint_answer_time_ = App.get_loop_component_start_time();
+      }
       this->command_queue_.erase(command_queue_.begin());
     }
 #ifdef USE_TUYA_MCU_WATCHDOG
@@ -365,7 +424,7 @@ void TuyaUART::handle_command_(uint8_t command, uint8_t version, const uint8_t *
 #endif
 #ifdef USE_TUYA_MCU_WATCHDOG_RESET
     // only an answer in time with its status byte: a stalled MCU answers late
-    if (command_type == TuyaCommandType::HEARTBEAT && in_time && len != 0 &&
+    if (command_type == TuyaCommandType::HEARTBEAT && in_time &&
         (this->tx_break_unconfirmed_ || this->tx_break_failures_ != 0)) {
       // without a reset before it, the answer ends a run of skipped resets
       if (this->tx_break_unconfirmed_) {
@@ -373,6 +432,7 @@ void TuyaUART::handle_command_(uint8_t command, uint8_t version, const uint8_t *
       }
       this->tx_break_unconfirmed_ = false;
       this->tx_break_failures_ = 0;
+      this->empty_heartbeat_logged_ = false;
       this->status_clear_warning();
     }
 #endif
@@ -647,6 +707,8 @@ void TuyaUART::handle_command_(uint8_t command, uint8_t version, const uint8_t *
 }
 
 void TuyaUART::handle_datapoints_(const uint8_t *buffer, size_t len, bool ack) {
+  if (this->queried_datapoint_pending_ && report_has_datapoint(buffer, len, this->queried_datapoint_id_))
+    this->queried_datapoint_pending_ = false;
   if (ack) {
     // own pass: a datapoint that cannot be parsed ends the parsing below, the ones after it are acknowledged too
     const uint8_t *entry = buffer;
@@ -797,8 +859,8 @@ void TuyaUART::send_frame_(TuyaCommandType cmd, const uint8_t *payload, size_t l
   if (cmd == TuyaCommandType::WEATHER_DATA) {
     // written in loop passes from a buffer of its own, at the earliest all on the wire at weather_tx_end_.
     // A copy: the frame stays in the queue for the second send
-    const uint32_t baud = this->parent_->get_baud_rate();
-    this->weather_tx_end_ = millis() + (baud == 0 ? 0 : (7 + len) * 10000 / baud);
+    this->weather_tx_end_ = millis();
+    this->weather_written_(6);
     this->weather_buffer_.assign(payload, payload + len);
     this->weather_tx_active_ = true;
     this->weather_tx_offset_ = 0;
@@ -816,6 +878,13 @@ void TuyaUART::send_frame_(TuyaCommandType cmd, const uint8_t *payload, size_t l
 bool TuyaUART::head_on_wire_() const { return this->expected_response_.has_value() || this->resent_; }
 
 #ifdef USE_TUYA_WEATHER
+void TuyaUART::weather_written_(size_t bytes) {
+  const uint32_t now = millis(), baud = this->parent_->get_baud_rate();
+  if (static_cast<int32_t>(now - this->weather_tx_end_) > 0)
+    this->weather_tx_end_ = now;
+  this->weather_tx_end_ += baud == 0 ? 0 : bytes * 10000 / baud;
+}
+
 void TuyaUART::continue_weather_tx_() {
   // a callback of a write below can queue a command and come back here
   if (this->handling_frame_)
@@ -828,8 +897,10 @@ void TuyaUART::continue_weather_tx_() {
     this->weather_tx_offset_ += chunk;
     this->weather_tx_last_ = App.get_loop_component_start_time();
     this->write_array(payload.data() + at, chunk);
+    this->weather_written_(chunk);
   } else if (at == payload.size()) {
     this->weather_tx_offset_++;
+    this->weather_written_(1);
     const uint8_t header_sum = 0x55 + 0xAA + 0x21 + (uint8_t) (payload.size() >> 8) + (uint8_t) payload.size();
     this->write_byte(sum_bytes(payload.data(), payload.size(), header_sum));
   } else if (at < payload.size() &&
@@ -884,6 +955,8 @@ void TuyaUART::process_command_queue_() {
     } else {
       this->resent_ = false;
       const TuyaCommandType dropped = this->command_queue_.front().cmd;
+      const bool has_datapoint_id = !this->command_queue_.front().payload.empty();
+      const uint8_t dropped_datapoint_id = has_datapoint_id ? this->command_queue_.front().payload[0] : 0;
 #ifdef USE_TUYA_WEATHER
       if (dropped == TuyaCommandType::WEATHER_DATA) {
         // a command queued by the callback is sent after the frame has left the queue
@@ -911,14 +984,25 @@ void TuyaUART::process_command_queue_() {
                          [](const TuyaCommand &c) { return c.cmd == TuyaCommandType::DATAPOINT_QUERY; })) {
           ESP_LOGW(TAG, "Datapoint command got no report from the MCU, dropped, datapoints queried");
           this->command_queue_.push_back(TuyaCommand{.cmd = TuyaCommandType::DATAPOINT_QUERY, .payload = {}});
+          this->queried_datapoint_pending_ = has_datapoint_id;
+          this->queried_datapoint_answered_ = false;
+          this->queried_datapoint_id_ = dropped_datapoint_id;
         } else {
           ESP_LOGW(TAG, "Datapoint command got no report from the MCU, dropped");
+          // no query follows: the entities go back to the last value from the MCU, as for a full queue
+          if (has_datapoint_id)
+            this->defer([this, dropped_datapoint_id]() { this->republish_datapoint_(dropped_datapoint_id); });
         }
       } else if (dropped == TuyaCommandType::DATAPOINT_QUERY && this->init_state_ == TuyaInitState::INIT_DONE) {
         const bool counted_out = this->datapoint_query_misses_ == MAX_DATAPOINT_QUERY_MISSES - 1;
         if (this->datapoint_query_misses_ < MAX_DATAPOINT_QUERY_MISSES)
           this->datapoint_query_misses_++;
         this->datapoint_query_miss_time_ = millis();
+        // the query that followed a dropped write: its entities go back to the last value from the MCU
+        if (this->queried_datapoint_pending_) {
+          this->queried_datapoint_pending_ = false;
+          this->defer([this, id = this->queried_datapoint_id_]() { this->republish_datapoint_(id); });
+        }
         if (counted_out) {
           ESP_LOGW(TAG,
                    "MCU left %u datapoint queries unanswered, a write without a report is followed by one query "
@@ -1076,8 +1160,12 @@ void TuyaUART::end_tx_break_() {
   // nor does the MCU wait for the acknowledgement of a report from before it
   this->pending_acks_.clear();
   this->ack_drop_logged_ = false;
-  if (this->datapoint_query_)
-    this->send_empty_command_(TuyaCommandType::DATAPOINT_QUERY);
+  if (!this->datapoint_query_)
+    return;
+  // ahead of the commands that waited through the stall: the entities get the state of the MCU first
+  this->command_queue_.insert(this->command_queue_.begin() + (this->head_on_wire_() ? 1 : 0),
+                              TuyaCommand{.cmd = TuyaCommandType::DATAPOINT_QUERY, .payload = std::vector<uint8_t>{}});
+  this->process_command_queue_();
 }
 #endif  // USE_TUYA_MCU_WATCHDOG_RESET
 #endif  // USE_TUYA_MCU_WATCHDOG
@@ -1102,12 +1190,13 @@ void TuyaUART::send_datapoint_command(uint8_t datapoint_id, TuyaDatapointType da
   buffer.insert(buffer.end(), data, data + len);
 
   // A write that still waits takes the newer value of its datapoint in place: a slow MCU gets the last value, the
-  // writes that wait stay at one per datapoint, and a full queue does not drop it. Raw and string values can be
-  // commands, each of them is sent
-  if (datapoint_type != TuyaDatapointType::RAW && datapoint_type != TuyaDatapointType::STRING) {
+  // writes that wait stay at one per datapoint, and a full queue does not drop it. Raw and string values and forced
+  // writes can be commands (a cover gets STOP, then OPEN): each of them is sent, in its order
+  const bool forced = this->forced_command_;
+  if (!forced && datapoint_type != TuyaDatapointType::RAW && datapoint_type != TuyaDatapointType::STRING) {
     for (size_t i = this->head_on_wire_() ? 1 : 0; i < this->command_queue_.size(); i++) {
       TuyaCommand &waiting = this->command_queue_[i];
-      if (waiting.cmd == TuyaCommandType::DATAPOINT_DELIVER && !waiting.payload.empty() &&
+      if (waiting.cmd == TuyaCommandType::DATAPOINT_DELIVER && !waiting.forced && !waiting.payload.empty() &&
           waiting.payload[0] == datapoint_id) {
         waiting.payload = std::move(buffer);
         return;
@@ -1121,7 +1210,8 @@ void TuyaUART::send_datapoint_command(uint8_t datapoint_id, TuyaDatapointType da
     this->defer([this, datapoint_id]() { this->republish_datapoint_(datapoint_id); });
     return;
   }
-  this->send_command_(TuyaCommand{.cmd = TuyaCommandType::DATAPOINT_DELIVER, .payload = std::move(buffer)});
+  this->send_command_(
+      TuyaCommand{.cmd = TuyaCommandType::DATAPOINT_DELIVER, .payload = std::move(buffer), .forced = forced});
 }
 
 void TuyaUART::republish_datapoint_(uint8_t datapoint_id) {
@@ -1135,8 +1225,8 @@ void TuyaUART::republish_datapoint_(uint8_t datapoint_id) {
     ESP_LOGW(TAG, "No MCU value to restore for datapoint %u, its entities keep the value not sent", datapoint_id);
     return;
   }
-  const TuyaDatapoint last = *datapoint;
-  this->handle_datapoint_(last, true);
+  // the stored value itself: it is not copied and no listener changes the stored datapoints
+  this->handle_datapoint_(*datapoint, true);
 }
 
 void TuyaUART::set_status_pin_() {
