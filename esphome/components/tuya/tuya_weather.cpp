@@ -120,6 +120,8 @@ void TuyaUART::handle_weather_enable_(const uint8_t *buffer, size_t len) {
     if (key.size() == 8 && key.starts_with("w.date.") && key[7] >= '1' && key[7] <= '7')
       this->weather_forecast_days_ = key[7] - '0';
   }
+  for (TuyaWeatherFrame &kind : this->weather_frames_)  // an answer that waits holds the keys asked for before
+    kind = kind == TuyaWeatherFrame::VALUES ? kind : TuyaWeatherFrame::ANSWER;
   this->weather_keys_ = std::move(keys);
   this->weather_enabled_ = true;
   this->send_command_(TuyaCommand{.cmd = TuyaCommandType::WEATHER_ENABLE, .payload = std::vector<uint8_t>{0x01, 0x00}});
@@ -183,7 +185,7 @@ void TuyaUART::handle_weather_request_() {
   if (!answered && !refused) {
     if (!this->weather_enabled_) {
       this->weather_enabled_ = true;
-      this->weather_forecast_days_ = this->configured_weather_days_();
+      this->weather_forecast_days_ = this->weather_configured_days_;
       this->start_weather_interval_();
     }
     failed = !this->collect_weather_(payload);
@@ -249,41 +251,26 @@ void TuyaUART::update_weather_() {
   this->weather_update_empty_ = empty;
 }
 
-uint8_t TuyaUART::configured_weather_days_() const {
-  uint8_t days = 0;
-  auto note = [&days](const char *key) {
-    if (weather_key_has_day(StringRef(key)))
-      days = std::max<uint8_t>(days, key[strlen(key) - 1] - '0' + 1);
-  };
-#ifdef USE_SENSOR
-  for (const auto &src : this->weather_sensors_)
-    note(src.first);
-#endif
-#ifdef USE_TEXT_SENSOR
-  for (const auto &src : this->weather_text_sensors_)
-    note(src.first);
-#endif
-  (void) note;
-  return days;
-}
-
 bool TuyaUART::weather_answer_queued_() const {
   return std::any_of(this->weather_frames_.begin(), this->weather_frames_.end(),
                      [](TuyaWeatherFrame kind) { return kind != TuyaWeatherFrame::VALUES; });
 }
 
+const std::string *TuyaUART::requested_weather_key_(StringRef key) const {
+  const size_t n = key.size();
+  const bool day = weather_key_has_day(key) && key[n - 1] - '0' < this->weather_forecast_days_;
+  const std::string *base = nullptr;
+  for (const auto &asked : this->weather_keys_) {
+    if (str_equals_case_insensitive(StringRef(asked), key))
+      return &asked;
+    if (day && str_equals_case_insensitive(StringRef(asked), StringRef(key.c_str(), n - 2)))
+      base = &asked;
+  }
+  return base;
+}
+
 bool TuyaUART::weather_key_requested_(StringRef key) const {
-  if (this->weather_keys_.empty())
-    return true;
-  if (std::find(this->weather_keys_.begin(), this->weather_keys_.end(), key) != this->weather_keys_.end())
-    return true;
-  size_t n = key.size();
-  if (!weather_key_has_day(key))
-    return false;
-  if (key[n - 1] - '0' >= this->weather_forecast_days_)
-    return false;
-  const StringRef base(key.c_str(), n - 2);
-  return std::find(this->weather_keys_.begin(), this->weather_keys_.end(), base) != this->weather_keys_.end();
+  return this->weather_keys_.empty() || this->requested_weather_key_(key) != nullptr;
 }
 
 bool TuyaUART::weather_source_skipped_(const char *key) {
@@ -339,13 +326,12 @@ void TuyaUART::handle_weather_ack_() {
   this->weather_frames_.erase(this->weather_frames_.begin());
   if (kind == TuyaWeatherFrame::VALUES)
     return;
-  uint32_t now = App.get_loop_component_start_time();
   this->weather_retries_ = 0;
-  this->last_weather_sent_ = now;
+  this->last_weather_sent_ = App.get_loop_component_start_time();
   this->weather_last_complete_ = kind != TuyaWeatherFrame::ANSWER;
   this->weather_demand_pending_ = false;
   if (kind == TuyaWeatherFrame::DEMAND)
-    this->last_weather_demand_ = now;
+    this->last_weather_demand_ = this->last_weather_sent_;
 }
 
 void TuyaUART::handle_weather_lost_() {
@@ -367,14 +353,27 @@ void TuyaUART::handle_weather_lost_() {
   this->start_weather_retry_();
 }
 
+void TuyaUART::note_weather_source_empty_(const char *key, const LogString *name) {
+  if (this->weather_empty_warned_) {
+    ESP_LOGD(TAG, "Weather %s: '%s' has no value, not sent", key, LOG_STR_ARG(name));
+  } else {
+    ESP_LOGW(TAG, "Weather %s: '%s' has no value, not sent", key, LOG_STR_ARG(name));
+  }
+  this->weather_incomplete_ = this->weather_source_empty_ = true;
+}
+
 bool TuyaUART::collect_weather_(std::vector<uint8_t> &payload) {
-  this->weather_incomplete_ = this->weather_overflow_ = false;
+  this->weather_incomplete_ = this->weather_overflow_ = this->weather_source_empty_ = false;
   if (this->init_state_ != TuyaInitState::INIT_DONE)  // the callers skip quietly before the initialization
     return false;
   this->pending_weather_count_ = this->weather_unrequested_ = 0;
   this->collecting_weather_ = true;
   this->weather_request_callback_.call(this->weather_keys_);
   this->collecting_weather_ = false;
+  for (const auto &v : this->pending_weather_values_()) {  // no key list: the forecast keys of the actions count
+    if (this->weather_keys_.empty() && weather_key_has_day(StringRef(v.key)))
+      this->weather_forecast_days_ = std::max<uint8_t>(this->weather_forecast_days_, v.key.back() - '0' + 1);
+  }
 
 #ifdef USE_SENSOR
   for (auto &src : this->weather_sensors_) {
@@ -382,8 +381,7 @@ bool TuyaUART::collect_weather_(std::vector<uint8_t> &payload) {
       continue;
     float state = src.second->state;
     if (!std::isfinite(state)) {
-      ESP_LOGD(TAG, "Weather %s: '%s' has no value, not sent", src.first, LOG_STR_ARG(src.second->get_log_name()));
-      this->weather_incomplete_ = true;
+      this->note_weather_source_empty_(src.first, src.second->get_log_name());
       continue;
     }
     if (strncmp(src.first, "w.windSpeed", 11) == 0) {  // also the forecast keys w.windSpeed.<day>
@@ -411,13 +409,13 @@ bool TuyaUART::collect_weather_(std::vector<uint8_t> &payload) {
     if (this->weather_source_skipped_(src.first))
       continue;
     if (!src.second->has_state() || src.second->state.empty()) {
-      ESP_LOGD(TAG, "Weather %s: '%s' has no value, not sent", src.first, LOG_STR_ARG(src.second->get_log_name()));
-      this->weather_incomplete_ = true;
+      this->note_weather_source_empty_(src.first, src.second->get_log_name());
       continue;
     }
     this->add_pending_weather_(StringRef(src.first), true, 0, StringRef(src.second->state));
   }
 #endif
+  this->weather_empty_warned_ = this->weather_source_empty_;
   if (this->pending_weather_count_ == 0)
     return false;
   bool dropped = false;
@@ -430,14 +428,22 @@ bool TuyaUART::collect_weather_(std::vector<uint8_t> &payload) {
 
 bool TuyaUART::send_weather(const std::vector<TuyaWeatherValue> &values) {
   if (this->collecting_weather_) {
+    bool fits = true;
     for (const auto &v : values) {
-      if (weather_has_key(this->pending_weather_values_(), StringRef(v.key))) {
+      if (!this->weather_key_requested_(StringRef(v.key))) {
+        ESP_LOGW(TAG, "Weather key %s not requested by the MCU, skipped", v.key.c_str());
+      } else if (weather_has_key(this->pending_weather_values_(), StringRef(v.key))) {
         ESP_LOGW(TAG, "Weather %s given twice, the first value is sent", v.key.c_str());
+        fits = false;
+      } else if (v.value_string.size() > WEATHER_MAX_STRING) {
+        ESP_LOGW(TAG, "Weather %s: value too long, not sent", v.key.c_str());
+        fits = false;  // not kept: a later value or a configured source of the key is sent
+        this->weather_incomplete_ = true;
       } else {
         this->add_pending_weather_(StringRef(v.key), v.is_string, v.value_int, StringRef(v.value_string));
       }
     }
-    return true;
+    return fits && !this->weather_overflow_;
   }
   if (!this->weather_enabled_ || this->init_state_ != TuyaInitState::INIT_DONE) {
     ESP_LOGW(TAG, "Weather data not sent, the MCU is not initialised or has not enabled the weather service");
@@ -455,7 +461,7 @@ bool TuyaUART::send_weather(const std::vector<TuyaWeatherValue> &values) {
     return false;
   }
   this->queue_weather_frame_(std::move(payload), TuyaWeatherFrame::VALUES);
-  return true;
+  return !dropped;  // the values that fit are sent
 }
 
 bool TuyaUART::build_weather_payload_(std::span<const TuyaWeatherValue> values, std::vector<uint8_t> &payload,
@@ -464,7 +470,7 @@ bool TuyaUART::build_weather_payload_(std::span<const TuyaWeatherValue> values, 
   unsigned sent = 0;
   for (const auto &v : values) {
     if (!this->weather_key_requested_(StringRef(v.key))) {
-      ESP_LOGD(TAG, "Weather key %s not requested by the MCU, skipped", v.key.c_str());
+      ESP_LOGW(TAG, "Weather key %s not requested by the MCU, skipped", v.key.c_str());
       continue;
     }
     bool today = this->weather_forecast_days_ != 0 && !weather_key_has_day(StringRef(v.key));
@@ -480,6 +486,9 @@ bool TuyaUART::build_weather_payload_(std::span<const TuyaWeatherValue> values, 
     ESP_LOGD(TAG, "Weather %s: %" PRId32 " '%s'", v.key.c_str(), v.value_int, v.value_string.c_str());
     payload.push_back(static_cast<uint8_t>(key_size));
     payload.insert(payload.end(), v.key.begin(), v.key.end());
+    // in the spelling of the MCU: it asks for w.sunrise or for w.sunRise
+    if (const std::string *asked = this->requested_weather_key_(StringRef(v.key)); asked != nullptr)
+      std::copy(asked->begin(), asked->end(), payload.end() - v.key.size());
     if (today)
       payload.insert(payload.end(), {'.', '0'});
     if (v.is_string) {

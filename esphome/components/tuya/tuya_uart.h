@@ -85,6 +85,7 @@ enum class TuyaInitState : uint8_t {
 struct TuyaCommand {
   TuyaCommandType cmd;
   std::vector<uint8_t> payload;
+  bool forced{false};  // a datapoint write that no newer write replaces
 };
 
 #ifdef USE_TUYA_WEATHER
@@ -136,7 +137,8 @@ class TuyaUART final : public Tuya, public uart::UARTDevice {
 
 #ifdef USE_TUYA_WEATHER
   void set_weather_update_interval(uint32_t interval_ms) { this->weather_update_interval_ = interval_ms; }
-  void init_weather_sources([[maybe_unused]] size_t sensors, [[maybe_unused]] size_t text_sensors) {
+  void init_weather_sources([[maybe_unused]] size_t sensors, [[maybe_unused]] size_t text_sensors, uint8_t days = 0) {
+    this->weather_configured_days_ = days;
 #ifdef USE_SENSOR
     this->weather_sensors_.init(sensors);
 #endif
@@ -210,8 +212,9 @@ class TuyaUART final : public Tuya, public uart::UARTDevice {
   uint32_t tx_break_start_{0};
   uint32_t mcu_resets_{0};
   bool tx_break_active_{false};
-  bool tx_break_unconfirmed_{false};  // no heartbeat answered in time since the last reset
-  uint8_t tx_break_failures_{0};      // resets in a row, skipped ones included, without such an answer
+  bool tx_break_unconfirmed_{false};    // no heartbeat answered in time since the last reset
+  bool empty_heartbeat_logged_{false};  // a reply without a status byte left the reset unconfirmed
+  uint8_t tx_break_failures_{0};        // resets in a row, skipped ones included, without such an answer
 #endif
 #ifdef USE_TIME
   void register_local_time_sync_callback_();
@@ -231,6 +234,10 @@ class TuyaUART final : public Tuya, public uart::UARTDevice {
   uint32_t datapoint_query_miss_time_{0};                            // time of the last unanswered datapoint query
   TuyaInitState init_failure_state_{TuyaInitState::INIT_HEARTBEAT};  // step of the last logged failure
   uint8_t wifi_status_retries_{0};                                   // WiFi status sends without a reply
+  uint8_t queried_datapoint_id_{0};                                  // datapoint of the dropped write a query follows
+  bool queried_datapoint_pending_{false};                            // no report of that datapoint since the write
+  bool queried_datapoint_answered_{false};                           // that query got a reply
+  uint32_t queried_datapoint_answer_time_{0};                        // time of that reply
   uint8_t protocol_version_ = -1;
   InternalGPIOPin *status_pin_{nullptr};
   int status_pin_reported_ = -1;
@@ -272,14 +279,17 @@ class TuyaUART final : public Tuya, public uart::UARTDevice {
   bool build_weather_payload_(std::span<const TuyaWeatherValue> values, std::vector<uint8_t> &payload, bool &dropped);
   void queue_weather_frame_(std::vector<uint8_t> &&payload, TuyaWeatherFrame kind);
   bool weather_answer_queued_() const;
+  /// The key or its forecast base as the MCU spelled it, nullptr when the MCU did not ask for it
+  const std::string *requested_weather_key_(StringRef key) const;
   bool weather_key_requested_(StringRef key) const;
   bool weather_source_skipped_(const char *key);
-  uint8_t configured_weather_days_() const;
+  void note_weather_source_empty_(const char *key, const LogString *name);
   TuyaWeatherFrame weather_answer_kind_() const;
   void add_pending_weather_(StringRef key, bool is_string, int32_t value_int, StringRef value_string);
   std::vector<uint8_t> take_weather_buffer_();
   void keep_weather_buffer_(std::vector<uint8_t> &buffer);
   void continue_weather_tx_();
+  void weather_written_(size_t bytes);  // moves weather_tx_end_ by the bytes just written
   bool finish_weather_tx_();
   std::span<const TuyaWeatherValue> pending_weather_values_() const {
     return {this->pending_weather_.data(), this->pending_weather_count_};
@@ -289,8 +299,11 @@ class TuyaUART final : public Tuya, public uart::UARTDevice {
   bool collecting_weather_ = false;       // inside collect_weather_: send_weather() collects into pending_weather_
   bool weather_incomplete_ = false;       // last answer left out a value (no state, out of range, too long)
   bool weather_overflow_ = false;         // last answer had more than WEATHER_MAX_VALUES values
+  bool weather_source_empty_ = false;     // a source of this answer has no value
+  bool weather_empty_warned_ = false;     // so had the answer before, its sources were named in a warning
   std::vector<std::string> weather_keys_;
-  uint8_t weather_forecast_days_ = 0;  // w.date.N in the enable list: values w.<key>.<day> for day < N
+  uint8_t weather_forecast_days_ = 0;    // w.date.N in the enable list: values w.<key>.<day> for day < N
+  uint8_t weather_configured_days_ = 0;  // the same from the forecast days of the configured sources
   std::vector<TuyaWeatherValue> pending_weather_;
   size_t pending_weather_count_ = 0;
   std::vector<uint8_t> weather_buffer_;           // payload of the frame on the wire, then memory for the next one
