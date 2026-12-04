@@ -1,0 +1,94 @@
+wifi:
+  ssid: MySSID
+  password: password1
+
+time:
+  - platform: sntp
+    id: sntp_time
+
+granwin:
+  time_id: sntp_time
+  mcu_watchdog:
+    action: reboot
+    timeout: 10min
+  ignore_mcu_update_on_datapoints:
+    - 30
+  on_datapoint_update:
+    - sensor_datapoint: 6
+      datapoint_type: raw
+      then:
+        - logger.log:
+            format: "Datapoint 6 updated, %u bytes"
+            args: [x.size()]
+    - sensor_datapoint: 1
+      then:
+        - logger.log:
+            format: "Datapoint %u updated"
+            args: [x.id]
+    - sensor_datapoint: 1
+      datapoint_type: bool
+      then:
+        - logger.log:
+            format: "Datapoint 1 is %s"
+            args: ['x ? "on" : "off"']
+    - sensor_datapoint: 3
+      datapoint_type: uint
+      then:
+        - logger.log:
+            format: "Datapoint 3 is %u"
+            args: [x]
+    - sensor_datapoint: 7
+      datapoint_type: string
+      then:
+        - logger.log:
+            format: "Datapoint 7 is %s"
+            args: [x.c_str()]
+  on_reset:
+    - logger.log: "MCU requested a network reset"
+
+binary_sensor:
+  - platform: granwin
+    id: granwin_binary_sensor
+    name: Problem
+    sensor_datapoint: 6
+  - platform: granwin
+    name: No Water
+    sensor_datapoint: 6
+    bitmask: 0x01
+
+number:
+  - platform: granwin
+    id: granwin_number
+    name: Speed
+    number_datapoint: 4
+    min_value: 1
+    max_value: 16
+    step: 1
+
+select:
+  - platform: granwin
+    id: granwin_select
+    name: Mode
+    enum_datapoint: 5
+    optimistic: true
+    options:
+      0: Circulation
+      1: Feeding
+
+sensor:
+  - platform: granwin
+    id: granwin_sensor
+    name: Power
+    sensor_datapoint: 2
+
+switch:
+  - platform: granwin
+    id: granwin_switch
+    name: Pump
+    switch_datapoint: 1
+
+text_sensor:
+  - platform: granwin
+    id: granwin_text_sensor
+    name: Text
+    sensor_datapoint: 7
