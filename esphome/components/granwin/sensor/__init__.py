@@ -1,0 +1,22 @@
+from esphome.components import sensor
+import esphome.config_validation as cv
+from esphome.const import CONF_SENSOR_DATAPOINT
+from esphome.types import ConfigType
+
+from .. import CONF_GRANWIN_ID, Granwin, granwin_ns, register_granwin_child
+
+DEPENDENCIES = ["granwin"]
+
+GranwinSensor = granwin_ns.class_("GranwinSensor", sensor.Sensor)
+
+CONFIG_SCHEMA = sensor.sensor_schema(GranwinSensor).extend(
+    {
+        cv.GenerateID(CONF_GRANWIN_ID): cv.use_id(Granwin),
+        cv.Required(CONF_SENSOR_DATAPOINT): cv.uint8_t,
+    }
+)
+
+
+async def to_code(config: ConfigType) -> None:
+    var = await sensor.new_sensor(config)
+    await register_granwin_child(var, config, config[CONF_SENSOR_DATAPOINT])

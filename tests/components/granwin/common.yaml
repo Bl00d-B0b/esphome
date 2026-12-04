@@ -1,0 +1,58 @@
+wifi:
+  ssid: MySSID
+  password: password1
+
+time:
+  - platform: sntp
+    id: sntp_time
+
+granwin:
+  time_id: sntp_time
+  mcu_watchdog:
+    action: warn
+    timeout: 10min
+  on_datapoint_update:
+    - sensor_datapoint: 6
+      then:
+        - logger.log:
+            format: "Datapoint %u updated to %u"
+            args: [x.id, (unsigned) x.value]
+  on_reset:
+    - logger.log: "MCU asked for a network reset"
+
+switch:
+  - platform: granwin
+    name: Power
+    switch_datapoint: 1
+
+sensor:
+  - platform: granwin
+    name: Power Draw
+    sensor_datapoint: 2
+    unit_of_measurement: W
+
+binary_sensor:
+  - platform: granwin
+    name: No Water
+    sensor_datapoint: 6
+    bitmask: 0x01
+
+number:
+  - platform: granwin
+    name: Speed
+    number_datapoint: 4
+    min_value: 1
+    max_value: 16
+
+select:
+  - platform: granwin
+    name: Mode
+    enum_datapoint: 5
+    options:
+      0: Normal
+      1: Feeding
+
+text_sensor:
+  - platform: granwin
+    name: Text
+    sensor_datapoint: 20
