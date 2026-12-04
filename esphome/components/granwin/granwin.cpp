@@ -44,6 +44,7 @@ static constexpr uint8_t CMD_PROPERTY_QUERY = 0x82;
 // Report acknowledgement, sent twice as by the module's stock firmware: received, then handled.
 static constexpr uint8_t ACK_RECEIVED = 0x01;
 static constexpr uint8_t ACK_OK = 0x02;
+static constexpr uint32_t ACK_GAP_MS = 20;
 
 // Network states; 0 is the state before the first connection
 static constexpr uint8_t NETWORK_LOST = 1;
@@ -273,8 +274,11 @@ void Granwin::handle_frame_(const uint8_t *frame, size_t len) {
     case CMD_PROPERTY_REPORT: {
       uint8_t ack = ACK_RECEIVED;
       this->send_frame_(CMD_PROPERTY_REPORT, &ack, 1);
-      ack = ACK_OK;
-      this->send_frame_(CMD_PROPERTY_REPORT, &ack, 1);
+      // The stock firmware sends the second ack after the first one in a separate burst
+      this->set_timeout("report_ack", ACK_GAP_MS, [this]() {
+        uint8_t ok = ACK_OK;
+        this->send_frame_(CMD_PROPERTY_REPORT, &ok, 1);
+      });
       this->handle_datapoints_(data, data_len);
       break;
     }
