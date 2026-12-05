@@ -13,7 +13,11 @@ void GranwinSensor::register_listeners() {
       return;
     }
     ESP_LOGV(TAG, "MCU reported sensor %u is: %" PRIu32, datapoint.id, datapoint.value_uint);
-    this->publish_state(datapoint.value_uint);
+    if (this->signed_) {
+      this->publish_state(datapoint.value_signed());
+    } else {
+      this->publish_state(datapoint.value_uint);
+    }
   });
 }
 

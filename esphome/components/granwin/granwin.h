@@ -52,6 +52,14 @@ struct GranwinDatapoint {
   std::vector<uint8_t> value_raw;
 
   bool is_integer() const { return this->type != DATAPOINT_TYPE_RAW && this->type != DATAPOINT_TYPE_STRING; }
+  /// The value sign-extended from its size in bytes; the stock module never sign-extends.
+  int32_t value_signed() const {
+    uint8_t bits = (this->type & 0x0F) * 8;
+    if (bits == 0 || bits >= 32)
+      return static_cast<int32_t>(this->value_uint);
+    uint32_t sign = 1u << (bits - 1);
+    return static_cast<int32_t>((this->value_uint ^ sign) - sign);
+  }
 };
 
 struct GranwinDatapointListener {

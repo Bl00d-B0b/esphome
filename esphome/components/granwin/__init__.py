@@ -50,6 +50,8 @@ DATAPOINT_TYPES = {
 
 
 CONF_GRANWIN_ID = "granwin_id"
+# sign-extend an integer from its size (the stock module never does)
+CONF_SIGNED = "signed"
 
 # The hub's dump_config prints each child's dump
 DUMP_PUBLISHER = cg.HubFunction(

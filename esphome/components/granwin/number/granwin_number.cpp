@@ -14,13 +14,19 @@ void GranwinNumber::register_listeners() {
       return;
     }
     ESP_LOGV(TAG, "MCU reported number %u is: %" PRIu32, datapoint.id, datapoint.value_uint);
-    this->publish_state(datapoint.value_uint / this->multiply_by_);
+    if (this->signed_) {
+      this->publish_state(datapoint.value_signed() / this->multiply_by_);
+    } else {
+      this->publish_state(datapoint.value_uint / this->multiply_by_);
+    }
   });
 }
 
 void GranwinNumber::control(float value) {
   ESP_LOGV(TAG, "Setting number %u: %f", this->number_id_, value);
-  this->parent_->set_integer_datapoint_value(this->number_id_, std::lround(value * this->multiply_by_));
+  // a negative value goes out as two's complement in the datapoint's size
+  auto raw = static_cast<int32_t>(std::lround(value * this->multiply_by_));
+  this->parent_->set_integer_datapoint_value(this->number_id_, static_cast<uint32_t>(raw));
   this->publish_state(value);
 }
 

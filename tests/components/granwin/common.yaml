@@ -64,6 +64,14 @@ number:
     min_value: 1
     max_value: 16
     step: 1
+  - platform: granwin
+    name: Offset
+    number_datapoint: 10
+    min_value: -10
+    max_value: 10
+    step: 0.5
+    multiply: 2
+    signed: true
 
 select:
   - platform: granwin
@@ -80,6 +88,10 @@ sensor:
     id: granwin_sensor
     name: Power
     sensor_datapoint: 2
+  - platform: granwin
+    name: Temperature
+    sensor_datapoint: 11
+    signed: true
 
 switch:
   - platform: granwin
