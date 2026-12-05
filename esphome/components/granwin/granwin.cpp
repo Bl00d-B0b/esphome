@@ -83,6 +83,24 @@ void Granwin::dump_config() {
 #endif
 }
 
+// Integer types: the low nibble is the value size in bytes
+static const LogString *datapoint_type_name(uint8_t type) {
+  if (type == 0x01)
+    return LOG_STR("bool");
+  switch (type >> 4) {
+    case 0x0:
+    case 0x1:
+    case 0x2:
+      return LOG_STR("int");
+    case 0x4:
+      return LOG_STR("bitmask");
+    case 0x5:
+      return LOG_STR("enum");
+    default:
+      return LOG_STR("unknown");
+  }
+}
+
 void Granwin::dump_datapoints_() {
   for (auto &info : this->datapoints_) {
     if (info.type == DATAPOINT_TYPE_RAW) {
@@ -92,7 +110,9 @@ void Granwin::dump_datapoints_() {
     } else if (info.type == DATAPOINT_TYPE_STRING) {
       ESP_LOGCONFIG(TAG, "  Datapoint %u: string value (value: %s)", info.id, info.value_string.c_str());
     } else {
-      ESP_LOGCONFIG(TAG, "  Datapoint %u: type 0x%02X (value: %" PRIu32 ")", info.id, info.type, info.value_uint);
+      ESP_LOGCONFIG(TAG, "  Datapoint %u: %s, size %u (0x%02X) (value: %" PRIu32 ")", info.id,
+                    LOG_STR_ARG(datapoint_type_name(info.type)), (unsigned) (info.type & 0x0F), info.type,
+                    info.value_uint);
     }
   }
 }
