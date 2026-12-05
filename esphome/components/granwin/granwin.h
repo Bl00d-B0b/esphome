@@ -91,6 +91,8 @@ class Granwin final : public Component, public uart::UARTDevice {
   template<typename F> void add_on_reset_callback(F &&callback) {
     this->reset_callback_.add(std::forward<F>(callback));
   }
+  /// Product id from the MCU's answer to the product query, 0 until it answers.
+  uint16_t get_product_id() const { return this->product_id_; }
 
  protected:
   void register_listener_(uint8_t datapoint_id, Callback<void(const GranwinDatapoint &)> func);
