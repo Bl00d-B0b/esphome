@@ -155,7 +155,12 @@ void Granwin::handle_command_(uint8_t command, const uint8_t *buffer, size_t len
       this->handle_datapoints_(buffer, len);
       break;
     case GranwinCommandType::DATAPOINT_DELIVER:
-      ESP_LOGV(TAG, "MCU acknowledged the datapoint command");
+      // No data = accepted; the EC25 answers 01 for a set whose type differs from the reported one
+      if (len > 0 && buffer[0] != 0) {
+        ESP_LOGW(TAG, "MCU rejected the datapoint command (code %u)", buffer[0]);
+      } else {
+        ESP_LOGV(TAG, "MCU acknowledged the datapoint command");
+      }
       break;
     case GranwinCommandType::WIFI_STATE:
       this->send_wifi_status_(true);
