@@ -1,0 +1,7 @@
+uart:
+  - id: uart_bus
+    tx_pin: PA2
+    rx_pin: PA3
+    baud_rate: 9600
+
+<<: !include common.yaml

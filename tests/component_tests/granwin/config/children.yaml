@@ -1,0 +1,78 @@
+---
+esphome:
+  name: test
+
+esp32:
+  board: esp32dev
+
+logger:
+
+uart:
+  - id: uart_bus
+    tx_pin: GPIO16
+    rx_pin: GPIO17
+    baud_rate: 9600
+
+wifi:
+  ssid: MySSID
+  password: password1
+
+time:
+  - platform: sntp
+    id: sntp_time
+
+granwin:
+  id: granwin_hub
+  time_id: sntp_time
+  mcu_watchdog:
+    timeout: 4min
+  ignore_mcu_update_on_datapoints: [30]
+  on_datapoint_update:
+    - sensor_datapoint: 1
+      then:
+        - logger.log: "Datapoint 1 updated"
+    - sensor_datapoint: 7
+      datapoint_type: string
+      then:
+        - logger.log:
+            format: "Datapoint 7 is %s"
+            args: [x.c_str()]
+  on_reset:
+    - logger.log: "Reset"
+
+sensor:
+  - platform: granwin
+    id: granwin_sensor
+    sensor_datapoint: 2
+
+binary_sensor:
+  - platform: granwin
+    id: granwin_binary_sensor
+    sensor_datapoint: 6
+    bitmask: 0x01
+
+switch:
+  - platform: granwin
+    id: granwin_switch
+    switch_datapoint: 1
+
+number:
+  - platform: granwin
+    id: granwin_number
+    number_datapoint: 4
+    min_value: 1
+    max_value: 16
+    step: 1
+
+select:
+  - platform: granwin
+    id: granwin_select
+    enum_datapoint: 5
+    options:
+      0: Circulation
+      1: Feeding
+
+text_sensor:
+  - platform: granwin
+    id: granwin_text_sensor
+    sensor_datapoint: 7
