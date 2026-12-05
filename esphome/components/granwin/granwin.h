@@ -66,6 +66,8 @@ class Granwin : public Component, public uart::UARTDevice {
   template<typename F> void add_on_reset_callback(F &&func) { this->reset_callbacks_.add(std::forward<F>(func)); }
   /// Ask the MCU for the current value of every datapoint that has a listener.
   void query_datapoints();
+  /// Product id the MCU answered to command 0x10, 0 until it answers.
+  uint16_t get_product_id() const { return this->product_id_; }
 
  protected:
   void register_listener_(uint8_t datapoint_id, Callback<void(const GranwinDatapoint &)> func);
