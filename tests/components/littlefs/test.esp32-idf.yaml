@@ -1,2 +1,0 @@
-packages:
-  littlefs: !include common.yaml
