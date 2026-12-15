@@ -56,8 +56,10 @@ void TuyaUART::reset_weather_() {
   this->weather_update_empty_ = this->weather_demand_pending_ = false;
   this->weather_last_complete_ = this->weather_in_flight_ = false;
   if (!this->weather_frames_.empty()) {
-    ESP_LOGW(TAG, "Weather service reset, %u queued weather frames dropped", (unsigned) this->weather_frames_.size());
+    ESP_LOGW(TAG, "Weather reset: %u queued frames dropped, not sent again", (unsigned) this->weather_frames_.size());
   }
+  if (std::ranges::find(this->weather_frames_, TuyaWeatherFrame::VALUES) != this->weather_frames_.end())
+    this->defer(std::move(this->weather_values_lost_));
   this->weather_frames_.clear();
   if (this->expected_response_ == TuyaCommandType::WEATHER_DATA)
     this->expected_response_.reset();
@@ -95,16 +97,14 @@ void TuyaUART::add_pending_weather_(StringRef key, bool is_string, int32_t value
 }
 
 TuyaWeatherFrame TuyaUART::weather_answer_kind_() const {
-  if (this->weather_incomplete_)
-    return TuyaWeatherFrame::ANSWER;
-  return this->weather_demand_pending_ ? TuyaWeatherFrame::DEMAND : TuyaWeatherFrame::COMPLETE;
+  const auto complete = this->weather_demand_pending_ ? TuyaWeatherFrame::DEMAND : TuyaWeatherFrame::COMPLETE;
+  return this->weather_incomplete_ ? TuyaWeatherFrame::ANSWER : complete;
 }
 
 void TuyaUART::handle_weather_enable_(const uint8_t *buffer, size_t len) {
   std::vector<std::string> keys;
-  size_t i = 0;
-  while (i < len) {
-    size_t key_len = buffer[i];
+  for (size_t i = 0, key_len = 0; i < len; i += 1 + key_len) {
+    key_len = buffer[i];
     if (key_len == 0 || i + 1 + key_len > len || keys.size() == WEATHER_MAX_KEYS) {
       ESP_LOGW(TAG, "Weather enable request malformed at byte %u", (unsigned) i);
       this->reset_weather_();
@@ -113,7 +113,6 @@ void TuyaUART::handle_weather_enable_(const uint8_t *buffer, size_t len) {
       return;
     }
     keys.emplace_back(reinterpret_cast<const char *>(buffer + i + 1), key_len);
-    i += 1 + key_len;
   }
   this->weather_forecast_days_ = keys.empty() ? this->weather_configured_days_ : uint8_t{0};
   for (const auto &key : keys) {
@@ -159,10 +158,8 @@ void TuyaUART::retry_weather_() {
     this->skip_weather_retry_ = false;
     return;
   }
-  if (this->weather_answer_queued_() || this->init_state_ != TuyaInitState::INIT_DONE) {
-    ESP_LOGD(TAG, "Weather retry waits for the queue or the initialization");
+  if (this->weather_answer_queued_() || this->init_state_ != TuyaInitState::INIT_DONE)
     return;
-  }
   this->weather_retries_++;
   if (this->request_weather_())
     return;
@@ -212,10 +209,7 @@ void TuyaUART::handle_weather_request_() {
   if (answered) {
     if (queued) {
       this->weather_demand_pending_ = true;
-      for (TuyaWeatherFrame &kind : this->weather_frames_) {
-        if (kind == TuyaWeatherFrame::COMPLETE)
-          kind = TuyaWeatherFrame::DEMAND;
-      }
+      std::ranges::replace(this->weather_frames_, TuyaWeatherFrame::COMPLETE, TuyaWeatherFrame::DEMAND);
     } else {
       this->last_weather_demand_ = now;
     }
@@ -242,10 +236,8 @@ void TuyaUART::update_weather_() {
   if (this->last_weather_sent_ != 0 &&
       App.get_loop_component_start_time() - this->last_weather_sent_ < this->weather_update_interval_ / 2)
     return;
-  if (this->weather_answer_queued_() || this->init_state_ != TuyaInitState::INIT_DONE) {
-    ESP_LOGD(TAG, "Weather update waits for the queue or the initialization");
+  if (this->weather_answer_queued_() || this->init_state_ != TuyaInitState::INIT_DONE)
     return;
-  }
   const bool empty = !this->request_weather_();
   if (empty && !this->weather_update_empty_) {
     ESP_LOGW(TAG, "Weather update: no value to send");
@@ -328,23 +320,27 @@ void TuyaUART::handle_weather_ack_() {
   this->weather_frames_.erase(this->weather_frames_.begin());
   if (kind == TuyaWeatherFrame::VALUES)
     return;
-  this->weather_retries_ = 0;
   this->last_weather_sent_ = App.get_loop_component_start_time();
   this->weather_last_complete_ = kind != TuyaWeatherFrame::ANSWER;
-  this->weather_demand_pending_ = this->weather_demand_pending_ && kind == TuyaWeatherFrame::ANSWER;
+  const bool again = kind == TuyaWeatherFrame::ANSWER && this->weather_retries_ < WEATHER_MAX_RETRIES;
+  this->weather_demand_pending_ = this->weather_demand_pending_ && again;  // the request is served by a retry
+  this->weather_retries_ = this->weather_demand_pending_ ? this->weather_retries_ : 0;
+  if (this->weather_demand_pending_)
+    this->start_weather_retry_();
   if (kind == TuyaWeatherFrame::DEMAND)
     this->last_weather_demand_ = this->last_weather_sent_;
 }
 
 void TuyaUART::handle_weather_lost_() {
-  ESP_LOGW(TAG, "Weather data not acknowledged by the MCU");
   this->weather_in_flight_ = false;
+  const bool values = !this->weather_frames_.empty() && this->weather_frames_.front() == TuyaWeatherFrame::VALUES;
+  ESP_LOGW(TAG, "Weather data not acknowledged by the MCU%s",
+           values ? LOG_STR_LITERAL(", values of tuya.send_weather not sent again") : LOG_STR_LITERAL(""));
   if (this->weather_frames_.empty())
     return;
-  TuyaWeatherFrame kind = this->weather_frames_.front();
   this->weather_frames_.erase(this->weather_frames_.begin());
-  if (kind == TuyaWeatherFrame::VALUES) {
-    ESP_LOGW(TAG, "The values of a tuya.send_weather are lost, not sent again");
+  if (values) {
+    this->defer(std::move(this->weather_values_lost_));
     return;
   }
   if (this->weather_retries_ >= WEATHER_MAX_RETRIES) {
@@ -375,7 +371,6 @@ bool TuyaUART::collect_weather_(std::vector<uint8_t> &payload) {
   this->collecting_weather_ = true;
   this->weather_request_callback_.call(this->weather_keys_);
   this->collecting_weather_ = false;
-
 #ifdef USE_SENSOR
   for (auto &src : this->weather_sensors_) {
     if (this->weather_source_skipped_(src.first))
@@ -423,13 +418,12 @@ bool TuyaUART::collect_weather_(std::vector<uint8_t> &payload) {
     return false;
   bool dropped = false;
   bool built = this->build_weather_payload_(this->pending_weather_values_(), payload, dropped);
-  if (dropped)
-    this->weather_incomplete_ = true;
+  this->weather_incomplete_ |= dropped;
   this->pending_weather_count_ = 0;
   return built;
 }
 
-bool TuyaUART::send_weather(const std::vector<TuyaWeatherValue> &values) {
+bool TuyaUART::send_weather(const std::vector<TuyaWeatherValue> &values, std::function<void()> &&lost) {
   if (this->collecting_weather_) {
     bool fits = true, added = values.empty();
     const auto day = [](const TuyaWeatherValue &v) { return weather_key_has_day(StringRef(v.key)); };
@@ -471,6 +465,7 @@ bool TuyaUART::send_weather(const std::vector<TuyaWeatherValue> &values) {
     this->keep_weather_buffer_(payload);
     return false;
   }
+  this->weather_values_lost_ = dropped ? std::function<void()>([] {}) : std::move(lost);  // dropped: reported now
   this->queue_weather_frame_(std::move(payload), TuyaWeatherFrame::VALUES);
   return !dropped;  // the values that fit are sent
 }
@@ -491,8 +486,7 @@ bool TuyaUART::build_weather_payload_(std::span<const TuyaWeatherValue> values, 
     bool today = this->weather_forecast_days_ != 0 && !weather_key_has_day(StringRef(v.key));  // c. keys too: .0
     if (today && weather_has_day_zero(values, StringRef(v.key)))
       continue;
-    size_t key_size = v.key.size() + (today ? 2 : 0);
-    size_t entry = weather_entry_size(v, today);
+    const size_t key_size = v.key.size() + (today ? 2 : 0), entry = weather_entry_size(v, today);
     if (key_size > 255 || v.value_string.size() > WEATHER_MAX_STRING || payload.size() + entry > WEATHER_MAX_PAYLOAD) {
       ESP_LOGW(TAG, "Weather %s: key or value too long or frame full, not sent", v.key.c_str());
       dropped = true;

@@ -182,15 +182,10 @@ def validate_weather_sources(config: ConfigType) -> ConfigType:
         raise cv.Invalid("weather needs at least one entity id or on_weather_request")
     # a script can delay or wait in its queue: its values would come after the answer
     if _runs_script(config.get(CONF_ON_WEATHER_REQUEST)):
-        raise cv.Invalid(
-            "script.execute is not allowed here: the values must be sent before the automation returns",
-            [CONF_ON_WEATHER_REQUEST],
-        )
+        raise cv.Invalid("script.execute not allowed here", [CONF_ON_WEATHER_REQUEST])
     interval = config[CONF_UPDATE_INTERVAL].total_milliseconds
     if interval != cv.SCHEDULER_DONT_RUN and interval < 60000:
-        raise cv.Invalid(
-            "update_interval must be at least 1min, or never", [CONF_UPDATE_INTERVAL]
-        )
+        raise cv.Invalid("update_interval below 1min", [CONF_UPDATE_INTERVAL])
     return config
 
 
