@@ -468,7 +468,7 @@ def _check_rtl8720d_framework(config: ConfigType) -> ConfigType:
             "  rtl87xx:\n"
             f"    board: {config[CONF_BOARD]}\n"
             "    framework:\n"
-            "      version: 1.13.0\n"
+            "      version: 1.14.0\n"
             "      source: https://github.com/libretiny-eu/libretiny.git#<ref-with-realtek-ambd>"
             "\n\nversion: dev is exempt from this check, but only helps once the "
             "family is merged upstream.",

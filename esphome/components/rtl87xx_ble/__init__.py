@@ -36,7 +36,7 @@ def _unsupported_family_message(family: str) -> str | None:
     return f"rtl87xx_ble requires an RTL8720C/D board; {family} has no BLE radio"
 
 
-def _final_validate(config: ConfigType) -> ConfigType:
+def _final_validate(config: ConfigType) -> None:
     # Warn only: a hard error here would break validate-only CI fixtures,
     # which run on an RTL8710B board. The hard error is raised at codegen.
     family = libretiny.get_libretiny_family()
@@ -49,7 +49,6 @@ def _final_validate(config: ConfigType) -> ConfigType:
             "RTL8720C (AmebaZ2) support is compile-tested only; "
             "not yet verified on hardware"
         )
-    return config
 
 
 FINAL_VALIDATE_SCHEMA = _final_validate

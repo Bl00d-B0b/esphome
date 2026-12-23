@@ -140,6 +140,15 @@ static void pump_task(void *param) {
   }
 }
 
+// Chained: a failure after the first call leaves the earlier ones applied.
+static bool push_scan_params() {
+  return le_scan_set_param(GAP_PARAM_SCAN_INTERVAL, sizeof(s_scan_interval_units), &s_scan_interval_units) ==
+             GAP_CAUSE_SUCCESS &&
+         le_scan_set_param(GAP_PARAM_SCAN_WINDOW, sizeof(s_scan_window_units), &s_scan_window_units) ==
+             GAP_CAUSE_SUCCESS &&
+         le_scan_set_param(GAP_PARAM_SCAN_MODE, sizeof(s_scan_mode), &s_scan_mode) == GAP_CAUSE_SUCCESS;
+}
+
 static void init_task(void *param) {
   (void) param;
 
@@ -178,11 +187,7 @@ static void init_task(void *param) {
   uint8_t filter_policy = GAP_SCAN_FILTER_ANY;
   uint8_t filter_duplicate = GAP_SCAN_FILTER_DUPLICATE_DISABLE;
   bool params_ok =
-      le_scan_set_param(GAP_PARAM_SCAN_INTERVAL, sizeof(s_scan_interval_units), &s_scan_interval_units) ==
-          GAP_CAUSE_SUCCESS &&
-      le_scan_set_param(GAP_PARAM_SCAN_WINDOW, sizeof(s_scan_window_units), &s_scan_window_units) ==
-          GAP_CAUSE_SUCCESS &&
-      le_scan_set_param(GAP_PARAM_SCAN_MODE, sizeof(s_scan_mode), &s_scan_mode) == GAP_CAUSE_SUCCESS &&
+      push_scan_params() &&
       le_scan_set_param(GAP_PARAM_SCAN_FILTER_POLICY, sizeof(filter_policy), &filter_policy) == GAP_CAUSE_SUCCESS &&
       le_scan_set_param(GAP_PARAM_SCAN_FILTER_DUPLICATES, sizeof(filter_duplicate), &filter_duplicate) ==
           GAP_CAUSE_SUCCESS;
@@ -232,12 +237,8 @@ static void init_task(void *param) {
 // Pushes the current statics to the stack; main task only, so a concurrent
 // set_scan_params() cannot be overwritten with stale values.
 static void reapply_scan_params() {
-  if (le_scan_set_param(GAP_PARAM_SCAN_INTERVAL, sizeof(s_scan_interval_units), &s_scan_interval_units) !=
-          GAP_CAUSE_SUCCESS ||
-      le_scan_set_param(GAP_PARAM_SCAN_WINDOW, sizeof(s_scan_window_units), &s_scan_window_units) !=
-          GAP_CAUSE_SUCCESS ||
-      le_scan_set_param(GAP_PARAM_SCAN_MODE, sizeof(s_scan_mode), &s_scan_mode) != GAP_CAUSE_SUCCESS) {
-    ESP_LOGW(TAG, "le_scan_set_param failed; default scan parameters kept");
+  if (!push_scan_params()) {
+    ESP_LOGW(TAG, "le_scan_set_param failed; scan parameters may be partially applied");
   }
 }
 
@@ -261,6 +262,11 @@ void RTL87xxBLE::setup() {
 void RTL87xxBLE::dump_config() {
   // bt_get_mac_address() is populated only after the async bring-up; print the
   // MAC once the stack is up (dump_config() re-runs on every API connect).
+  if (this->is_failed()) {
+    ESP_LOGCONFIG(TAG, "RTL87xx BLE:\n"
+                       "  Stack ready: NO (bring-up failed)");
+    return;
+  }
   if (!this->stack_ready()) {
     ESP_LOGCONFIG(TAG, "RTL87xx BLE:\n"
                        "  Stack ready: NO (bring-up pending; MAC reported once up)");
@@ -277,9 +283,9 @@ void RTL87xxBLE::dump_config() {
 
 void RTL87xxBLE::loop() {
   if (s_ble_failed.load(std::memory_order_acquire)) {
-    // The init/pump task already logged the specific cause.
+    // The init/pump task already logged the specific cause. mark_failed()
+    // also leaves the loop; disable_loop() here would overwrite FAILED.
     this->mark_failed();
-    this->disable_loop();
   } else if (s_ble_ready.load(std::memory_order_acquire)) {
     // A set_scan_params() during bring-up only updated the statics (the
     // defaults were pushed before the readiness wait); re-apply here on the
@@ -315,23 +321,17 @@ void RTL87xxBLE::set_scan_params(uint16_t interval_ms, uint16_t window_ms, bool 
   s_scan_interval_units = to_units(interval_ms);
   s_scan_window_units = std::min(to_units(window_ms), s_scan_interval_units);
   s_scan_mode = active ? GAP_SCAN_MODE_ACTIVE : GAP_SCAN_MODE_PASSIVE;
-  if (s_ble_ready.load(std::memory_order_acquire)) {
-    bool ok = le_scan_set_param(GAP_PARAM_SCAN_INTERVAL, sizeof(s_scan_interval_units), &s_scan_interval_units) ==
-                  GAP_CAUSE_SUCCESS &&
-              le_scan_set_param(GAP_PARAM_SCAN_WINDOW, sizeof(s_scan_window_units), &s_scan_window_units) ==
-                  GAP_CAUSE_SUCCESS &&
-              le_scan_set_param(GAP_PARAM_SCAN_MODE, sizeof(s_scan_mode), &s_scan_mode) == GAP_CAUSE_SUCCESS;
-    if (!ok) {
-      // The previous timings stay in effect; say so instead of scanning at
-      // parameters the caller did not ask for.
-      ESP_LOGW(TAG, "le_scan_set_param failed; previous scan parameters kept");
-    }
+  if (s_ble_ready.load(std::memory_order_acquire) && !push_scan_params()) {
+    ESP_LOGW(TAG, "le_scan_set_param failed; scan parameters may be partially applied");
   }
 }
 
 bool RTL87xxBLE::scan_start() {
-  if (!s_ble_ready.load(std::memory_order_acquire) || s_scan_running)
-    return s_scan_running;
+  if (!this->stack_ready())
+    return false;
+  // Live state: a scan the controller dropped must be started again.
+  if (this->scan_running())
+    return true;
   if (le_scan_start() != GAP_CAUSE_SUCCESS) {
     ESP_LOGW(TAG, "le_scan_start failed");
     return false;
@@ -341,7 +341,7 @@ bool RTL87xxBLE::scan_start() {
 }
 
 void RTL87xxBLE::scan_stop() {
-  if (!s_ble_ready.load(std::memory_order_acquire) || !s_scan_running)
+  if (!this->stack_ready() || !this->scan_running())
     return;
   if (le_scan_stop() != GAP_CAUSE_SUCCESS) {
     // Leave the flag set: the tracker's reconciler must see that the radio is

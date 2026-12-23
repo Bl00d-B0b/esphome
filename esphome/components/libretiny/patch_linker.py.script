@@ -131,7 +131,13 @@ def _inject_noinit(content):
     """Add the AmebaD crash-record output section after .ram_image2.bss."""
     if _NOINIT_MARKER in content:
         return content
-    return _AMBD_BSS.sub(r"\1" + _AMBD_NOINIT_SECTION, content, count=1)
+    content, count = _AMBD_BSS.subn(r"\1" + _AMBD_NOINIT_SECTION, content, count=1)
+    if not count:
+        raise RuntimeError(
+            "ESPHome: .ram_image2.bss not found in the AmebaD linker script; "
+            "the crash record section was not added. Update _AMBD_BSS."
+        )
+    return content
 
 
 # Variants not listed here intentionally have no .ld patcher:
