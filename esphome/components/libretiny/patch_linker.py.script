@@ -74,8 +74,8 @@ _AMBZ_DATA = re.compile(r"(\.ram_image2\.data\s*:\s*\n?\s*\{\s*\n)")
 # injected code outside the SDK's text range markers - the same reasoning as
 # the __data_start__ note above.
 # Unlike _AMBZ_DATA, no CI compile job covers this regex yet (no released
-# framework carries realtek-ambd) - a future AmebaD linker-template change is
-# caught only by local builds until that lands.
+# framework carries realtek-ambd) - a future AmebaD linker-template change
+# fails the link step of local builds until that lands.
 _AMBD_TEXT = re.compile(r"(\.ram_image2\.text\s*:\s*\n?\s*\{\s*\n)")
 # AmebaD crash record: a NOLOAD section right after .ram_image2.bss, before
 # .ram_image2.nocache.data (which re-aligns to 32 bytes anyway). The packer
@@ -123,7 +123,15 @@ def _inject_sram_text(host_section):
     def patch(content):
         if _MARKER in content:
             return content
-        return host_section.sub(r"\1" + _SRAM_TEXT_LINE, content, count=1)
+        content, count = host_section.subn(r"\1" + _SRAM_TEXT_LINE, content, count=1)
+        if not count:
+            raise RuntimeError(
+                "ESPHome: no match for {!r} in the linker script; IRAM_ATTR code "
+                "was not placed. Update the regex in patch_linker.py.script.".format(
+                    host_section.pattern
+                )
+            )
+        return content
     return patch
 
 

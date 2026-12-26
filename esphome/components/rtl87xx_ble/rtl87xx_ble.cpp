@@ -68,11 +68,10 @@ static_assert(ADV_EVENT_TYPE_ADV_SCAN_IND == GAP_ADV_EVT_TYPE_SCANNABLE, "GAP ad
 static_assert(ADV_EVENT_TYPE_SCAN_RSP == GAP_ADV_EVT_TYPE_SCAN_RSP, "GAP adv event type renumbered");
 
 // SDK reference queue budget: the event queue must absorb both GAP messages
-// and IO messages, so the three lengths are coupled - enforced below.
+// and IO messages, so its length is derived from the other two.
 static constexpr size_t GAP_MSG_QUEUE_LEN = 0x20;
 static constexpr size_t IO_QUEUE_LEN = 0x20;
 static constexpr size_t EVT_QUEUE_LEN = GAP_MSG_QUEUE_LEN + IO_QUEUE_LEN;
-static_assert(EVT_QUEUE_LEN == GAP_MSG_QUEUE_LEN + IO_QUEUE_LEN, "event queue must hold GAP + IO messages");
 // 10 s at the 100 ms poll below; on hardware the stack is ready in under 1 s.
 static constexpr uint16_t STACK_READY_TIMEOUT_TICKS = 100;
 // One-shot notice after 30 s of waiting for the STA (100 ms ticks).
@@ -90,6 +89,8 @@ static constexpr uint32_t SCAN_UNITS_MAX = 0x4000;
 // Written on the init task, read from the main task (release/acquire).
 static std::atomic<bool> s_ble_ready{false};
 static std::atomic<bool> s_ble_failed{false};
+// True while init_task() waits for the WiFi STA.
+static std::atomic<bool> s_sta_wait{false};
 static bool s_ble_starting = false;  // main task only
 static bool s_scan_running = false;  // main task only
 // Written from the main loop, read from the GAP task; atomic so a clear
@@ -161,6 +162,7 @@ static void init_task(void *param) {
       ESP_LOGW(TAG, "Still waiting for the WiFi STA before BLE bring-up");
     }
   }
+  s_sta_wait.store(false, std::memory_order_release);
 
   // Zero-initialized: this read happens before bte_init(), and a failed
   // le_get_gap_param() must not leave stack garbage that could fake
@@ -253,7 +255,9 @@ void RTL87xxBLE::setup() {
   if (s_ble_ready.load(std::memory_order_acquire) || s_ble_starting)
     return;
   s_ble_starting = true;
+  s_sta_wait.store(true, std::memory_order_release);
   if (xTaskCreate(init_task, "rtl_ble_init", 1024, nullptr, 1, nullptr) != pdPASS) {
+    s_sta_wait.store(false, std::memory_order_release);
     ESP_LOGE(TAG, "init task creation failed");
     this->mark_failed();
   }
@@ -297,10 +301,7 @@ void RTL87xxBLE::loop() {
 
 bool RTL87xxBLE::stack_ready() const { return s_ble_ready.load(std::memory_order_acquire); }
 
-// Same predicate init_task() blocks on, so callers see the wait it is in.
-bool RTL87xxBLE::waiting_for_network() const {
-  return !s_ble_ready.load(std::memory_order_acquire) && !wifi_is_up(RTW_STA_INTERFACE);
-}
+bool RTL87xxBLE::waiting_for_network() const { return s_sta_wait.load(std::memory_order_acquire); }
 
 void RTL87xxBLE::set_adv_callback(raw_adv_callback_t cb) {
   raw_adv_callback_t prev = s_adv_cb.exchange(cb, std::memory_order_acq_rel);
@@ -321,9 +322,8 @@ void RTL87xxBLE::set_scan_params(uint16_t interval_ms, uint16_t window_ms, bool 
   s_scan_interval_units = to_units(interval_ms);
   s_scan_window_units = std::min(to_units(window_ms), s_scan_interval_units);
   s_scan_mode = active ? GAP_SCAN_MODE_ACTIVE : GAP_SCAN_MODE_PASSIVE;
-  if (s_ble_ready.load(std::memory_order_acquire) && !push_scan_params()) {
-    ESP_LOGW(TAG, "le_scan_set_param failed; scan parameters may be partially applied");
-  }
+  if (this->stack_ready())
+    reapply_scan_params();
 }
 
 bool RTL87xxBLE::scan_start() {
