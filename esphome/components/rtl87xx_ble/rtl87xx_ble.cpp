@@ -188,8 +188,8 @@ static void init_task(void *param) {
 
   uint8_t filter_policy = GAP_SCAN_FILTER_ANY;
   uint8_t filter_duplicate = GAP_SCAN_FILTER_DUPLICATE_DISABLE;
+  // Interval, window and mode are pushed by scan_start() on the main task.
   bool params_ok =
-      push_scan_params() &&
       le_scan_set_param(GAP_PARAM_SCAN_FILTER_POLICY, sizeof(filter_policy), &filter_policy) == GAP_CAUSE_SUCCESS &&
       le_scan_set_param(GAP_PARAM_SCAN_FILTER_DUPLICATES, sizeof(filter_duplicate), &filter_duplicate) ==
           GAP_CAUSE_SUCCESS;
@@ -234,14 +234,6 @@ static void init_task(void *param) {
   s_ble_ready.store(true, std::memory_order_release);
   ESP_LOGI(TAG, "BLE stack ready");
   vTaskDelete(nullptr);
-}
-
-// Pushes the current statics to the stack; main task only, so a concurrent
-// set_scan_params() cannot be overwritten with stale values.
-static void reapply_scan_params() {
-  if (!push_scan_params()) {
-    ESP_LOGW(TAG, "le_scan_set_param failed; scan parameters may be partially applied");
-  }
 }
 
 void RTL87xxBLE::setup() {
@@ -291,10 +283,6 @@ void RTL87xxBLE::loop() {
     // also leaves the loop; disable_loop() here would overwrite FAILED.
     this->mark_failed();
   } else if (s_ble_ready.load(std::memory_order_acquire)) {
-    // A set_scan_params() during bring-up only updated the statics (the
-    // defaults were pushed before the readiness wait); re-apply here on the
-    // main task, where no init-task write can race it.
-    reapply_scan_params();
     this->disable_loop();
   }
 }
@@ -322,8 +310,6 @@ void RTL87xxBLE::set_scan_params(uint16_t interval_ms, uint16_t window_ms, bool 
   s_scan_interval_units = to_units(interval_ms);
   s_scan_window_units = std::min(to_units(window_ms), s_scan_interval_units);
   s_scan_mode = active ? GAP_SCAN_MODE_ACTIVE : GAP_SCAN_MODE_PASSIVE;
-  if (this->stack_ready())
-    reapply_scan_params();
 }
 
 bool RTL87xxBLE::scan_start() {
@@ -332,6 +318,10 @@ bool RTL87xxBLE::scan_start() {
   // Live state: a scan the controller dropped must be started again.
   if (this->scan_running())
     return true;
+  // Pushed here so every scan starts with the values of the last set_scan_params().
+  if (!push_scan_params()) {
+    ESP_LOGW(TAG, "le_scan_set_param failed; scan parameters may be partially applied");
+  }
   if (le_scan_start() != GAP_CAUSE_SUCCESS) {
     ESP_LOGW(TAG, "le_scan_start failed");
     return false;

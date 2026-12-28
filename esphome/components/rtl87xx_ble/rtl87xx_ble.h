@@ -42,8 +42,8 @@ class RTL87xxBLE : public Component {
   bool waiting_for_network() const;
   /// nullptr clears the callback.
   void set_adv_callback(raw_adv_callback_t cb);
-  /// Scan timing in milliseconds and mode; a running scan keeps its
-  /// parameters until restarted.
+  /// Scan timing in milliseconds and mode, applied by the next scan_start();
+  /// a running scan keeps its parameters until restarted.
   void set_scan_params(uint16_t interval_ms, uint16_t window_ms, bool active);
   /// Start scanning. False when the stack is not ready or the start failed.
   bool scan_start();
