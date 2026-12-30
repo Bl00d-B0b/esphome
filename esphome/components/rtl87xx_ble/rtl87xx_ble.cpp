@@ -330,9 +330,7 @@ bool RTL87xxBLE::scan_start() {
   // Live state: a scan the controller dropped must be started again.
   if (this->scan_running())
     return true;
-  const uint32_t wait_start = millis();
   wait_scan_idle();
-  ESP_LOGI(TAG, "scan idle after %u ms", (unsigned) (millis() - wait_start));
   // Pushed here so every scan starts with the values of the last set_scan_params().
   if (!push_scan_params()) {
     ESP_LOGW(TAG, "le_scan_set_param failed; scan parameters may be partially applied");

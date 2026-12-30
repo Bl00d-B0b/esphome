@@ -1,7 +1,8 @@
 // RTL8720D: LibreTiny's micros() adds SysTick to the tick count and goes back up to 1 ms after a tick missed while
 // interrupts are masked, so micros() reads a free-running 1 MHz hardware timer (TIM4) instead. Its 16-bit count wraps
-// every 65.5 ms; the 32.768 kHz system timer tells how many wraps passed between two reads. delayMicroseconds() counts
-// SysTick cycles, which keep counting while masked. Linked with -Wl,--wrap (TIME_WRAPS in __init__.py).
+// every 65.5 ms; the 32.768 kHz system timer tells how many wraps passed between two reads. LibreTiny's
+// delayMicroseconds() takes half the requested time up to 100 us, so it counts SysTick cycles instead. The DWT cycle
+// counter does not run on this chip. Linked with -Wl,--wrap (TIME_WRAPS in __init__.py).
 
 #ifdef USE_LIBRETINY_VARIANT_RTL8720D
 
