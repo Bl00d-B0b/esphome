@@ -2,6 +2,7 @@
 
 #ifdef USE_RTL87XX_BLE
 
+#include "esphome/core/hal.h"
 #include "esphome/core/helpers.h"
 #include "esphome/core/log.h"
 
@@ -79,6 +80,7 @@ static constexpr uint32_t STA_WAIT_LOG_TICKS = 300;
 // BLE spec scan interval/window range, in 0.625 ms units (2.5 ms .. 10.24 s).
 static constexpr uint32_t SCAN_UNITS_MIN = 0x0004;
 static constexpr uint32_t SCAN_UNITS_MAX = 0x4000;
+static constexpr uint32_t SCAN_STOP_TIMEOUT_MS = 100;
 
 // Bring-up order follows OpenBeken's hal_bt_proxy_rtl8720d.c: stack after the
 // WiFi STA, coexistence enabled, GAP events pumped by a dedicated task.
@@ -312,12 +314,25 @@ void RTL87xxBLE::set_scan_params(uint16_t interval_ms, uint16_t window_ms, bool 
   s_scan_mode = active ? GAP_SCAN_MODE_ACTIVE : GAP_SCAN_MODE_PASSIVE;
 }
 
+// le_scan_stop() completes in the GAP task, and le_scan_start() is refused until then.
+static void wait_scan_idle() {
+  const uint32_t start = millis();
+  T_GAP_DEV_STATE state;
+  while (le_get_gap_param(GAP_PARAM_DEV_STATE, &state) == GAP_CAUSE_SUCCESS &&
+         state.gap_scan_state == GAP_SCAN_STATE_STOP && millis() - start < SCAN_STOP_TIMEOUT_MS) {
+    delay(1);
+  }
+}
+
 bool RTL87xxBLE::scan_start() {
   if (!this->stack_ready())
     return false;
   // Live state: a scan the controller dropped must be started again.
   if (this->scan_running())
     return true;
+  const uint32_t wait_start = millis();
+  wait_scan_idle();
+  ESP_LOGI(TAG, "scan idle after %u ms", (unsigned) (millis() - wait_start));
   // Pushed here so every scan starts with the values of the last set_scan_params().
   if (!push_scan_params()) {
     ESP_LOGW(TAG, "le_scan_set_param failed; scan parameters may be partially applied");
